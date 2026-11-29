@@ -1733,6 +1733,175 @@ async function metaFn(action, body) {
   if (!r.ok || j.error) throw new Error(j.error || j.msg || j.message || (r.status === 404 ? 'The meta-leads function isn’t deployed in Supabase yet (step 2 of the setup).' : `Request failed (${r.status})`));
   return j;
 }
+/* ---------- Facebook leads straight from the browser (no Supabase function needed) ---------- */
+const FBS_KEY = 'yceo-fb-sync';
+const fbsGet = () => { try { return JSON.parse(localStorage.getItem(FBS_KEY) || 'null'); } catch { return null; } };
+const fbsSet = v => { try { v ? localStorage.setItem(FBS_KEY, JSON.stringify(v)) : localStorage.removeItem(FBS_KEY); } catch {} };
+const GRAPH = 'https://graph.facebook.com/v23.0';
+async function gget(url) {
+  const r = await fetch(url); const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.error) throw new Error(j?.error?.message || `Facebook error ${r.status}`);
+  return j;
+}
+async function fbUserToken(interactive) {
+  const FB = await fbSdk();
+  const st = await new Promise(r => { try { FB.getLoginStatus(r, true); } catch { r(null); } });
+  if (st?.status === 'connected' && st.authResponse?.accessToken) return st.authResponse.accessToken;
+  if (!interactive) return null;
+  const opts = C.META_CONFIG_ID ? { config_id: C.META_CONFIG_ID, auth_type: 'rerequest' } : { scope: FB_SCOPES, auth_type: 'rerequest' };
+  const auth = await new Promise(res => FB.login(r => res(r && r.authResponse), opts));
+  if (!auth) throw new Error('Facebook login was cancelled.');
+  return auth.accessToken;
+}
+async function fbPages(userToken) {
+  const r = await gget(`${GRAPH}/me/accounts?fields=id,name,access_token,picture{url}&limit=100&access_token=${encodeURIComponent(userToken)}`);
+  return r.data || [];
+}
+async function fbForms(pageId, pageToken) {
+  const r = await gget(`${GRAPH}/${pageId}/leadgen_forms?fields=id,name,status,leads_count&limit=200&access_token=${encodeURIComponent(pageToken)}`);
+  return r.data || [];
+}
+const gradeOf = v => { if (!v) return null; const t = v.toLowerCase();
+  if (/(ug|degree|college|final)/.test(t)) return 'UG final year'; const m = t.match(/(9|10|11|12)/); if (m) return `Grade ${m[1]}`;
+  if (/plus\s*one|\+1/.test(t)) return 'Grade 11'; if (/plus\s*two|\+2/.test(t)) return 'Grade 12'; return 'Other'; };
+function metaLeadRow(lead, form) {
+  const f = {}; (lead.field_data || []).forEach(x => { f[String(x.name).toLowerCase()] = String(x.values?.[0] ?? '').trim(); });
+  const pick = (...tests) => { for (const t of tests) for (const k of Object.keys(f)) if (t(k) && f[k]) return f[k]; return ''; };
+  const has = (...w) => k => w.some(x => k.includes(x));
+  const name = pick(k => k === 'full_name', k => k === 'name', has('student_name', 'your_name')) || [pick(k => k === 'first_name'), pick(k => k === 'last_name')].filter(Boolean).join(' ');
+  const phone = pick(k => k === 'phone_number', has('phone', 'mobile', 'whatsapp', 'contact')).replace(/^p:/i, '');
+  return { name, phone, email: pick(k => k === 'email', has('email')) || null, whatsapp: pick(has('whatsapp')) || null,
+    category: gradeOf(pick(has('class', 'grade', 'standard', 'studying', 'category'))), school_name: pick(has('school', 'college', 'institution')) || null,
+    district: pick(has('district')) || null, city: pick(k => k === 'city', has('city', 'town', 'place')) || null,
+    source: 'Meta Ads', campaign: [lead.campaign_name, lead.ad_name].filter(Boolean).join(' · ') || form.name || null,
+    lead_type: form.type || (/prelim/i.test(form.name || '') ? 'Preliminary Programme' : 'Young CEO 2.0'),
+    created_at: lead.created_time || undefined, remarks: `Facebook lead form: ${form.name || form.id}` };
+}
+let FB_SYNCING = false;
+// Brings every lead from the chosen forms that isn't in the CRM yet (same phone = skipped)
+async function fbSync({ userToken, days, onProgress }) {
+  const cfg = fbsGet(); if (!cfg?.page_id) throw new Error('Connect a Facebook page first');
+  if (FB_SYNCING) return null; FB_SYNCING = true;
+  try {
+    const page = (await fbPages(userToken)).find(p => p.id === cfg.page_id);
+    if (!page) throw new Error(`Your Facebook login can't open ${cfg.page_name}. Log in with an admin of that page.`);
+    const now = Math.floor(Date.now() / 1000), max = now - 90 * 86400;
+    const since = Math.max(max, days ? now - days * 86400 : cfg.last_sync ? Math.floor(Date.parse(cfg.last_sync) / 1000) - 86400 : max);
+    const allForms = await fbForms(cfg.page_id, page.access_token);
+    const forms = cfg.forms?.length ? allForms.filter(f => cfg.forms.some(x => x.id === f.id)).map(f => ({ ...f, type: cfg.forms.find(x => x.id === f.id).type })) : allForms;
+    const have = new Set((await fetchAll(() => db.from('leads').select('phone'))).map(r => String(r.phone || '').replace(/\D/g, '').slice(-10)));
+    const out = { created: 0, already: 0, failed: 0, errors: [], forms: [], crm: 0 };
+    const filtering = encodeURIComponent(JSON.stringify([{ field: 'time_created', operator: 'GREATER_THAN', value: since }]));
+    for (const form of forms) {
+      let url = `${GRAPH}/${form.id}/leads?fields=id,created_time,field_data,ad_name,campaign_name&limit=100&filtering=${filtering}&access_token=${encodeURIComponent(page.access_token)}`;
+      let seen = 0, added = 0;
+      while (url) {
+        const j = await gget(url);
+        for (const lead of j.data || []) {
+          seen++; const row = metaLeadRow(lead, form), d = row.phone.replace(/\D/g, '').slice(-10);
+          if (!row.name || d.length < 8) { out.failed++; if (out.errors.length < 5) out.errors.push(`${row.name || 'No name'}: no valid phone`); continue; }
+          if (have.has(d)) { out.already++; continue; }
+          const { error } = await db.from('leads').insert(row);
+          if (!error) { out.created++; added++; have.add(d); }
+          else if (/duplicate|unique|one_lead_per_phone/i.test(error.message)) { out.already++; have.add(d); }
+          else { out.failed++; if (out.errors.length < 5) out.errors.push(`${row.name}: ${error.message}`); }
+          onProgress?.({ ...out });
+        }
+        url = j.paging?.next || null;
+      }
+      out.forms.push({ id: form.id, name: form.name, status: form.status, leads_count: form.leads_count, seen, added });
+    }
+    const { count } = await db.from('leads').select('id', { count: 'exact', head: true }).eq('source', 'Meta Ads');
+    out.crm = count ?? 0;
+    fbsSet({ ...cfg, last_sync: new Date().toISOString(), last_result: { created: out.created, already: out.already, failed: out.failed, at: new Date().toISOString() } });
+    return out;
+  } finally { FB_SYNCING = false; }
+}
+
+function FbSync({ toast }) {
+  const [cfg, setCfg] = useState(fbsGet()); const [flow, setFlow] = useState(null); const [busy, setBusy] = useState(''); const [err, setErr] = useState(null);
+  const [res, setRes] = useState(null); const [prog, setProg] = useState(null);
+  useEffect(() => { if (C.META_APP_ID) fbSdk().catch(() => {}); }, []);
+  const run = async (k, f) => { setBusy(k); setErr(null); try { await f(); } catch (e) { setErr(e.message || String(e)); } setBusy(''); setProg(null); };
+  const connect = () => run('login', async () => {
+    const t = await fbUserToken(true); const pages = await fbPages(t);
+    if (!pages.length) throw new Error('No pages found. Log in as an admin of the AIMER page and allow access to it in the Facebook popup.');
+    setFlow({ step: 'pages', token: t, pages });
+  });
+  const pickPage = p => run('forms', async () => {
+    const forms = await fbForms(p.id, p.access_token);
+    const old = cfg?.page_id === p.id ? cfg.forms || [] : [];
+    setFlow({ ...flow, step: 'forms', page: p, forms, sel: old.length ? old.map(f => f.id) : forms.filter(f => f.status === 'ACTIVE').map(f => f.id),
+      types: Object.fromEntries(forms.map(f => [f.id, old.find(x => x.id === f.id)?.type || (/prelim/i.test(f.name) ? 'Preliminary Programme' : 'Young CEO 2.0')])) });
+  });
+  const changeForms = () => run('login', async () => {
+    const t = await fbUserToken(true); const pages = await fbPages(t); const p = pages.find(x => x.id === cfg.page_id);
+    if (!p) throw new Error(`This Facebook login can't open ${cfg.page_name}.`);
+    setFlow({ step: 'pages', token: t, pages }); await pickPage(p);
+  });
+  const syncWith = async (token, days) => { const r = await fbSync({ userToken: token, days, onProgress: setProg }); if (!r) return; setRes(r); setCfg(fbsGet());
+    toast(r.created ? `${r.created} new Facebook lead${r.created === 1 ? '' : 's'} added` : 'No new leads — the CRM is up to date'); };
+  const save = () => run('save', async () => {
+    const forms = flow.forms.filter(f => flow.sel.includes(f.id)).map(f => ({ id: f.id, name: f.name, type: flow.types[f.id] }));
+    if (!forms.length) throw new Error('Tick at least one lead form.');
+    const keep = cfg?.page_id === flow.page.id ? cfg : {};
+    fbsSet({ ...keep, page_id: flow.page.id, page_name: flow.page.name, forms }); setCfg(fbsGet());
+    const t = flow.token; setFlow(null);
+    await syncWith(t, keep.last_sync ? null : 90);
+  });
+  const syncNow = days => run(days ? 'import' : 'sync', async () => syncWith(await fbUserToken(true), days));
+  const disconnect = () => { if (!confirm('Stop bringing Facebook leads into the CRM from this computer? Leads already in the CRM stay.')) return; fbsSet(null); setCfg(null); setRes(null); };
+  const fbBtn = { background: '#1877F2', borderColor: '#1877F2', color: '#fff' };
+  const fbTotal = res ? res.forms.reduce((n, f) => n + (f.leads_count || 0), 0) : 0;
+
+  if (!C.META_APP_ID) return html`<div className="card pad" style=${{ marginBottom: 16 }}><h2>Facebook lead forms</h2><div className="msg warn">Add META_APP_ID at the top of index.html.</div></div>`;
+  return html`<div className="card pad" style=${{ marginBottom: 16, borderColor: 'var(--brand)' }}>
+    <div className="row" style=${{ justifyContent: 'space-between' }}><div><h2>Facebook lead forms</h2>
+      <p className="small soft" style=${{ margin: '2px 0 0' }}>Brings Young CEO leads from your Facebook / Instagram lead forms into the CRM. Leads already in the CRM (same phone) are skipped.</p></div></div>
+
+    ${!cfg && !flow && html`<div style=${{ marginTop: 14 }}><button className="btn" style=${fbBtn} disabled=${!!busy} onClick=${connect}>
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="#fff" aria-hidden="true"><path d="M24 12a12 12 0 1 0-13.9 11.9v-8.4H7.1V12h3V9.4c0-3 1.8-4.7 4.5-4.7 1.3 0 2.7.2 2.7.2v2.9h-1.5c-1.5 0-2 .9-2 1.9V12h3.4l-.5 3.5h-2.9v8.4A12 12 0 0 0 24 12z"/></svg>
+      ${busy === 'login' ? 'Opening Facebook…' : 'Connect with Facebook'}</button>
+      <p className="small muted" style=${{ marginTop: 6 }}>Log in as an admin of the AIMER page, choose the page and the Young CEO forms. The last 90 days of leads are imported straight away.</p></div>`}
+
+    ${cfg && !flow && html`<div className="card pad" style=${{ marginTop: 12, background: 'var(--paper)' }}>
+      <div className="row" style=${{ justifyContent: 'space-between' }}>
+        <div><b>✓ ${cfg.page_name}</b> <span className="badge b-Paid">Connected</span>
+          <div className="small soft">${(cfg.forms || []).map(f => `${f.name} (${f.type === 'Preliminary Programme' ? 'Preliminary' : 'Young CEO 2.0'})`).join(', ')}</div>
+          <div className="small muted">${cfg.last_sync ? `Last synced ${fDateTime(cfg.last_sync)}${cfg.last_result ? ` — ${cfg.last_result.created} new, ${cfg.last_result.already} already in CRM` : ''}` : 'Not synced yet'}</div></div>
+        <div className="row"><button className="btn primary" disabled=${!!busy} onClick=${() => syncNow(null)}>${busy === 'sync' ? 'Syncing…' : 'Sync now'}</button>
+          <button className="btn" disabled=${!!busy} onClick=${() => syncNow(90)}>${busy === 'import' ? 'Importing…' : 'Re-check last 90 days'}</button>
+          <button className="btn sm" disabled=${!!busy} onClick=${changeForms}>Change forms</button><button className="btn sm danger" disabled=${!!busy} onClick=${disconnect}>Disconnect</button></div>
+      </div>
+      <p className="small muted" style=${{ margin: '10px 0 0' }}>While you have the CRM open on this computer, it checks Facebook for new leads every 10 minutes automatically.</p>
+    </div>`}
+
+    ${prog && html`<div className="msg" style=${{ marginTop: 10 }}>Working… ${prog.created} new · ${prog.already} already in CRM${prog.failed ? ` · ${prog.failed} skipped` : ''}</div>`}
+    ${res && html`<div className=${'msg ' + (res.failed ? 'warn' : 'ok')} style=${{ marginTop: 10 }}><b>${res.created} new lead${res.created === 1 ? '' : 's'} added</b>, ${res.already} already in the CRM${res.failed ? `, ${res.failed} skipped (${res.errors.join('; ')})` : ''}.</div>
+      <div className="card scroll" style=${{ marginTop: 10 }}><table><thead><tr><th>Lead form</th><th className="r">Total on Facebook</th><th className="r">Checked now</th><th className="r">Added now</th></tr></thead><tbody>
+        ${res.forms.map(f => html`<tr key=${f.id}><td><b>${f.name}</b> <span className="small muted">${(f.status || '').toLowerCase()}</span></td><td className="r">${f.leads_count ?? '—'}</td><td className="r">${f.seen}</td><td className=${'r' + (f.added ? ' ok' : '')}>${f.added}</td></tr>`)}
+      </tbody></table></div>
+      <p className="small soft" style=${{ marginTop: 6 }}>Facebook forms: <b>${fbTotal}</b> leads in total (all time) · CRM leads from Meta Ads: <b>${res.crm}</b>. Facebook only lets apps read the last 90 days, so older leads need Ads Manager → Download leads → Leads → Bulk upload.</p>`}
+
+    ${flow?.step === 'pages' && html`<div style=${{ marginTop: 12 }}><b>Step 1 of 2 — choose the page</b>
+      <div className="card list" style=${{ marginTop: 8 }}>${flow.pages.map(p => html`<button key=${p.id} className="item click" style=${{ width: '100%', border: 0, background: 'none', textAlign: 'left' }} disabled=${!!busy} onClick=${() => pickPage(p)}>
+        ${p.picture?.data?.url ? html`<img src=${p.picture.data.url} alt="" width="32" height="32" style=${{ borderRadius: 8 }}/>` : ''}<span className="grow"><b>${p.name}</b></span><span className="small muted">${busy === 'forms' ? 'Loading forms…' : 'Choose ›'}</span></button>`)}</div>
+      <button className="btn sm" style=${{ marginTop: 8 }} onClick=${() => setFlow(null)}>Cancel</button></div>`}
+
+    ${flow?.step === 'forms' && html`<div style=${{ marginTop: 12 }}><b>Step 2 of 2 — tick the Young CEO lead forms</b> <span className="small muted">· ${flow.page.name}</span>
+      <div className="card list" style=${{ marginTop: 8 }}>${flow.forms.length ? flow.forms.map(f => html`<label key=${f.id} className="item click" style=${{ cursor: 'pointer' }}>
+        <input type="checkbox" checked=${flow.sel.includes(f.id)} onChange=${e => setFlow({ ...flow, sel: e.target.checked ? [...flow.sel, f.id] : flow.sel.filter(x => x !== f.id) })}/>
+        <span className="grow"><b>${f.name}</b>${f.leads_count != null ? html`<span className="small muted"> · ${f.leads_count} leads</span>` : ''}</span>
+        ${flow.sel.includes(f.id) && html`<select className="input" style=${{ width: 'auto', padding: '4px 8px', fontSize: 13 }} aria-label=${'Lead type for ' + f.name} value=${flow.types[f.id]}
+          onClick=${e => e.preventDefault()} onChange=${e => setFlow({ ...flow, types: { ...flow.types, [f.id]: e.target.value } })}>${LEAD_TYPES.map(t => html`<option key=${t}>${t}</option>`)}</select>`}
+        <span className=${'badge ' + (f.status === 'ACTIVE' ? 'b-Paid' : '')}>${f.status === 'ACTIVE' ? 'Active' : (f.status || '').toLowerCase()}</span></label>`)
+        : html`<p className="pad small muted">This page has no lead forms.</p>`}</div>
+      <div className="row" style=${{ marginTop: 10 }}><button className="btn primary" disabled=${!!busy} onClick=${save}>${busy === 'save' ? 'Importing…' : cfg?.last_sync ? 'Save forms & sync' : 'Save & import last 90 days'}</button><button className="btn" onClick=${() => setFlow(null)}>Cancel</button></div></div>`}
+
+    ${err && html`<div className="msg bad" style=${{ marginTop: 10 }}>${err}</div>`}
+  </div>`;
+}
+
 /* ---------- Meta: check every link in the chain ---------- */
 function MetaHealth({ toast, onChanged }) {
   const [h, setH] = useState(null); const [busy, setBusy] = useState(''); const [pull, setPull] = useState(null);
@@ -1923,7 +2092,10 @@ document.getElementById('yceo-form').addEventListener('submit', async (e) => {
     <button className="btn sm" style=${{ position: 'absolute', top: 6, right: 6 }} onClick=${() => copy(text, label + ' copied')}>Copy</button></div>`;
   return html`
     <div className="head"><div><h1>Connect lead sources</h1><p>Bring Meta Lead Ads and website registrations straight into the CRM. Leads are shared with telecallers in turn.</p></div></div>
-    <${MetaConnect} toast=${toast}/>
+    <${FbSync} toast=${toast}/>
+    <details className="card pad" style=${{ marginBottom: 16 }}><summary style=${{ cursor: 'pointer', fontWeight: 600 }}>Advanced: instant capture through the Supabase function (optional)</summary>
+      <p className="small soft">Only needed if you want leads to arrive even when nobody has the CRM open. Requires the meta-leads function in Supabase.</p>
+      <${MetaConnect} toast=${toast}/></details>
     <div className="card pad" style=${{ marginBottom: 16 }}>
       <h2>Your intake details</h2>
       <p className="small soft">Only needed for the website form or Make / Zapier / n8n — not for "Connect with Facebook" above.</p>
@@ -2237,6 +2409,16 @@ function App() {
   const [toastMsg, setToastMsg] = useState(null); const [refreshKey, setRefresh] = useState(0);
   const toast = m => { setToastMsg(m); setTimeout(() => setToastMsg(null), 2600); };
   const bump = () => setRefresh(k => k + 1);
+  const [fbNeed, setFbNeed] = useState(false);
+  useEffect(() => {
+    if (me?.role !== 'admin' || !C.META_APP_ID || !fbsGet()) return;
+    const tick = async () => { if (!fbsGet()) return;
+      try { const t = await fbUserToken(false); if (!t) { setFbNeed(true); return; } setFbNeed(false);
+        const r = await fbSync({ userToken: t }); if (r?.created) { toast(`${r.created} new Facebook lead${r.created === 1 ? '' : 's'} added`); bump(); } }
+      catch (e) { console.warn('Facebook sync', e); } };
+    const first = setTimeout(tick, 4000); const iv = setInterval(tick, 10 * 60e3);
+    return () => { clearTimeout(first); clearInterval(iv); };
+  }, [me?.id]);
 
   useEffect(() => {
     db.auth.getSession().then(({ data }) => setSession(data.session));
@@ -2294,6 +2476,7 @@ function App() {
       ${cur === 'ldash' && html`<${LeadDashboard} ...${P} go=${go} reloadTeam=${reloadTeam}/>`}
       ${cur === 'leads' && html`<${Leads} ...${P} params=${params}/>`}
       ${cur === 'lreports' && html`<${LeadReports} ...${P}/>`}
+      ${fbNeed && m === 'leads' && cur !== 'connect' && html`<div className="msg warn" style=${{ marginBottom: 14 }}>Facebook lead sync is paused — your Facebook login has expired. <button className="btn sm" style=${{ marginLeft: 8 }} onClick=${() => go('connect')}>Open Connect → Sync now</button></div>`}
       ${cur === 'insights' && html`<${Insights} me=${me} team=${team} toast=${toast}/>`}
       ${cur === 'connect' && html`<${Connect} toast=${toast}/>`}
       ${cur === 'team' && html`<${Team} me=${me} team=${team} reloadTeam=${reloadTeam} toast=${toast}/>`}

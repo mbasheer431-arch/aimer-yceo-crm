@@ -160,6 +160,11 @@ td{padding:11px 14px;border-top:1px solid var(--line);font-size:14px;vertical-al
 .pill.on{border-color:var(--brand);background:var(--brand-tint);color:var(--brand);font-weight:600}
 .lbl{font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin:0 0 6px}
 .meter{height:10px;border-radius:5px;background:color-mix(in srgb,var(--line) 50%,transparent);overflow:hidden;margin-top:6px}.meter i{display:block;height:100%;border-radius:5px;background:var(--brand)}
+.live{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:600;margin-right:10px;color:var(--muted)}.live i{width:8px;height:8px;border-radius:50%;background:var(--muted)}
+.live.live{color:var(--ok)}.live.live i{background:var(--ok);box-shadow:0 0 0 3px color-mix(in srgb,var(--ok) 25%,transparent)}.live.off i{background:var(--warn,#c80)}
+.l360{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:10px;overflow:hidden;margin:0 0 14px}
+.l360>div{background:var(--card);padding:8px 10px;min-width:0}.l360 span{display:block;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}.l360 b{display:block;font-size:12.5px;font-weight:600;overflow-wrap:anywhere}
+@media(max-width:700px){.l360{grid-template-columns:1fr 1fr}.l360>div:last-child{grid-column:span 2}}
 .dot{display:inline-block;width:10px;height:10px;border-radius:3px;flex:none}
 </style>
 </head>
@@ -320,7 +325,9 @@ const wa = n => n ? 'https://wa.me/' + n.replace(/\D/g, '').replace(/^0/, '').re
 const tel = n => n ? 'tel:' + n.replace(/\s/g, '') : null;
 const clean = t => (t || '').replace(/[%,()]/g, ' ').trim();
 // The programme that matters for a school: the next active one, else the latest
-let RO = false;   // true for the CEO (view-only) role — hides every editing control
+let RO = false;
+const FEAT = { tc: true };   // false until update-telecaller-tools.sql has been run — selects fall back to older columns
+const tcCols = cols => FEAT.tc ? cols : cols.split(',').filter(c => !['temperature', 'last_outcome', 'lost_reason', 'last_called_at'].includes(c.trim())).join(',');   // true for the CEO (view-only) role — hides every editing control
 const ACTIVE_PROG = ['Tentative','Confirmed','Rescheduled'];
 const mainProg = list => { const t = todayStr(), up = list.filter(p => ACTIVE_PROG.includes(p.status) && p.date >= t).sort((a, b) => a.date < b.date ? -1 : 1);
   return up[0] || [...list].sort((a, b) => a.date < b.date ? 1 : -1)[0] || null; };
@@ -670,7 +677,7 @@ function OutreachForm({ me, team, schoolId, status, onSaved, toast }) {
     <div><button className="btn primary" disabled=${busy}>${busy ? 'Saving…' : 'Save outreach'}</button></div></form>`;
 }
 
-function SchoolDetail({ me, team, id, onClose, editSchool, scheduleFor, openProgramme, openLead, toast, bump }) {
+function SchoolDetail({ me, team, id, onClose, editSchool, scheduleFor, openProgramme, openLead, toast, bump, refreshKey }) {
   const [s, setS] = useState(null); const [hist, setHist] = useState([]); const [progs, setProgs] = useState([]); const [leads, setLeads] = useState(null);
   const load = async () => {
     const [a, b, c] = await Promise.all([
@@ -683,6 +690,7 @@ function SchoolDetail({ me, team, id, onClose, editSchool, scheduleFor, openProg
     if (me.role !== 'officer') db.from('leads').select('id,code,name,stage,lead_type,category').eq('school_id', id).order('created_at', { ascending: false }).then(r => setLeads(r.error ? null : r.data || []));
   };
   useEffect(() => { load(); }, [id]);
+  useEffect(() => { if (refreshKey) load(); }, [refreshKey]);
   const del = async () => { if (!confirm('Delete this school and all its outreach and programmes? This cannot be undone.')) return;
     const { error } = await db.from('schools').delete().eq('id', id); if (error) toast(nice(error)); else { toast('School deleted'); bump(); onClose(); } };
   if (!s) return html`<${Modal} title="Loading…" onClose=${onClose}><p className="muted">Loading…</p><//>`;
@@ -856,11 +864,12 @@ function ProgrammeForm({ me, team, programme, school, onClose, onSaved }) {
     </form><//>`;
 }
 
-function ProgrammeDetail({ me, team, id, onClose, editProgramme, openSchool, toast, bump }) {
+function ProgrammeDetail({ me, team, id, onClose, editProgramme, openSchool, toast, bump, refreshKey }) {
   const [p, setP] = useState(null); const [actual, setActual] = useState(''); const [remarks, setRemarks] = useState(''); const [link, setLink] = useState('');
   const load = async () => { const { data, error } = await db.from('programmes').select('*, schools(name,code,city,district,address,coordinator,phone,whatsapp,officer_id)').eq('id', id).single();
     if (error) { toast('This programme isn’t available to you.'); return onClose(); } setP(data); setActual(data.actual ?? data.expected); setLink(data.files_link || ''); };
   useEffect(() => { load(); }, [id]);
+  useEffect(() => { if (refreshKey) load(); }, [refreshKey]);
   if (!p) return html`<${Modal} title="Loading…" onClose=${onClose}><p className="muted">Loading…</p><//>`;
   const canEdit = !RO && (me.role !== 'officer' || p.officer_id === me.id);
   const update = async (row, msg) => { const { error } = await db.from('programmes').update(row).eq('id', id); if (error) toast(nice(error)); else { toast(msg); load(); bump(); } };
@@ -1197,8 +1206,8 @@ function LeadDashboard({ me, team, go, openLead, toast, bump, refreshKey, reload
   const load = async () => {
     const today = todayStr();
     const [leads, acts] = await Promise.all([
-      fetchAll(() => db.from('leads').select('id,name,phone,whatsapp,stage,source,campaign,category,school_name,district,telecaller_id,next_follow_up,next_action,next_action_time,created_at,paid_at,amount,idea_at,no_answer_count,lead_type,temperature')),
-      fetchAll(() => db.from('lead_activities').select('type,outcome,by_user,created_at').gte('created_at', today + 'T00:00:00+05:30')),
+      fetchAll(() => db.from('leads').select(tcCols('id,name,phone,whatsapp,stage,source,campaign,category,school_name,district,telecaller_id,next_follow_up,next_action,next_action_time,created_at,paid_at,amount,idea_at,no_answer_count,lead_type,temperature'))),
+      fetchAll(() => db.from('lead_activities').select('id,lead_id,type,outcome,remarks,reason,by_user,created_at,leads(name,code)').gte('created_at', today + 'T00:00:00+05:30')),
     ]);
     setD({ leads, acts, today });
   };
@@ -1299,6 +1308,14 @@ function LeadDashboard({ me, team, go, openLead, toast, bump, refreshKey, reload
         <table><thead><tr><th>Telecaller</th><th className="r">Leads</th><th className="r">Calls today</th><th className="r">Paid today</th><th className="r">Not called</th><th className="r">Due</th><th className="r">Paid</th><th className="r">Conv.</th></tr></thead>
         <tbody>${people.map(o => html`<tr key=${o.id}><td><b>${o.name}</b></td><td className="r">${o.leads}</td><td className=${'r' + (o.calls >= o.tC ? ' ok' : '')}>${o.calls} <span className="muted">/ ${o.tC}</span></td><td className=${'r' + (o.pt >= o.tP && o.tP ? ' ok' : '')}>${o.pt} <span className="muted">/ ${o.tP}</span></td><td className=${'r' + (o.fresh ? ' warn' : '')}>${o.fresh}</td><td className=${'r' + (o.due ? ' bad' : '')}>${o.due}</td><td className="r ok"><b>${o.paid}</b></td><td className="r">${o.conv}%</td></tr>`)}
         ${!people.length && html`<tr><td colSpan="8" className="muted">Add telecallers in the Team tab.</td></tr>`}</tbody></table></div>
+      <div className="card"><div className="item"><h2 className="grow">Live team activity</h2><span className="small muted">today · updates instantly</span></div>
+        <div className="list" style=${{ maxHeight: 360, overflowY: 'auto' }}>${[...acts].filter(a => a.type !== 'Stage change').sort((x, y) => x.created_at < y.created_at ? 1 : -1).slice(0, 25).map(a => html`<div key=${a.id} className="item click small" style=${{ alignItems: 'flex-start' }} onClick=${() => openLead(a.lead_id)}>
+          <span className="muted" style=${{ width: 58, flex: 'none' }}>${new Date(a.created_at).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' })}</span>
+          <div className="grow"><b>${team.find(t => t.id === a.by_user)?.name || 'System'}</b> · ${a.type}${a.outcome ? ' — ' + a.outcome : ''} · <span style=${{ color: "var(--brand)", fontWeight: 600 }}>${a.leads?.name || 'Lead'}</span>
+            ${a.reason ? html`<div className="muted">${a.reason}</div>` : ''}${a.remarks && !/^Meta lead|^Imported|^Fetched/.test(a.remarks) ? html`<div className="soft trunc">“${a.remarks}”</div>` : ''}</div></div>`)}
+          ${!acts.filter(a => a.type !== 'Stage change').length && html`<p className="pad small muted">No calls or updates yet today.</p>`}</div></div>
+    </div>
+    <div className="grid g2" style=${{ marginTop: 16 }}>
       <div className="card scroll"><div className="item"><h2>Where leads come from</h2></div>
         <table><thead><tr><th>Source</th><th className="r">Leads</th><th className="r">Paid</th><th className="r">Conv.</th></tr></thead>
         <tbody>${sources.map(s => html`<tr key=${s.k} className="click" onClick=${() => go('leads', { source: s.k })}><td><b>${s.k}</b></td><td className="r">${s.n}</td><td className="r ok">${s.p}</td><td className="r">${Math.round(s.p / s.n * 100)}%</td></tr>`)}
@@ -1318,7 +1335,7 @@ function Leads({ me, team, params, openLead, editLead, refreshKey, bump, toast }
   useEffect(() => {
     let alive = true;
     const t = setTimeout(async () => {
-      let x = db.from('leads').select('id,code,name,phone,stage,source,category,school_name,district,telecaller_id,next_follow_up,next_action,next_action_time,last_contact,created_at,lead_type,temperature,last_outcome', { count: 'exact' });
+      let x = db.from('leads').select(tcCols('id,code,name,phone,stage,source,category,school_name,district,telecaller_id,next_follow_up,next_action,next_action_time,last_contact,created_at,lead_type,temperature,last_outcome'), { count: 'exact' });
       if (ltype) x = x.eq('lead_type', ltype); if (temp) x = x.eq('temperature', temp);
       const s = clean(q); if (s) x = x.or(`name.ilike.%${s}%,phone.ilike.%${s}%,code.ilike.%${s}%,school_name.ilike.%${s}%,email.ilike.%${s}%`);
       if (stage) x = x.eq('stage', stage); if (source) x = x.eq('source', source); if (cat) x = x.eq('category', cat);
@@ -1419,7 +1436,7 @@ function LeadForm({ me, team, lead, onClose, onSaved }) {
 }
 
 /* ---------- Lead detail: the telecaller's workspace ---------- */
-function LeadDetail({ me, team, id, queue, onClose, openLead, editLead, openSchool, toast, bump }) {
+function LeadDetail({ me, team, id, queue, onClose, openLead, editLead, openSchool, toast, bump, refreshKey }) {
   const isMgr = me.role !== 'telecaller';
   const [l, setL] = useState(null); const [hist, setHist] = useState([]); const [panel, setPanel] = useState('call');
   const [out, setOut] = useState(''); const [remarks, setRemarks] = useState(''); const [nx, setNx] = useState({ action: '', date: addDays(todayStr(), 1), time: '' });
@@ -1430,11 +1447,12 @@ function LeadDetail({ me, team, id, queue, onClose, openLead, editLead, openScho
   const load = async () => {
     const [a, b] = await Promise.all([db.from('leads').select('*').eq('id', id).single(),
       db.from('lead_activities').select('*').eq('lead_id', id).order('created_at', { ascending: false })]);
-    if (a.error) { toast('This lead isn’t available to you.'); return onClose(); }
+    if (a.error) { if (!l) { toast('This lead isn’t available to you.'); onClose(); } return; }
     setL(a.data); setHist(b.data || []);
   };
   const reset = () => { setOut(''); setRemarks(''); setNx({ action: '', date: addDays(todayStr(), 1), time: '' }); setSpoke(''); setTemp(''); setReason(''); setStageTo(''); setAct(''); };
   useEffect(() => { setL(null); reset(); setPanel('call'); load(); }, [id]);
+  useEffect(() => { if (refreshKey) load(); }, [refreshKey]);   // someone else updated this lead → show it
   const pickOutcome = o => { setOut(o); const [a, d, t] = suggestLead(o, l); setNx({ action: a || '', date: d || '', time: t || '' });
     setStageTo(suggestLeadStage(o, l)); setTemp(suggestTemp(o, l)); setReason('');
     if (CALL_REACHED.includes(o)) setSpoke(sp => sp || 'Student'); else setSpoke(''); };
@@ -1500,6 +1518,17 @@ function LeadDetail({ me, team, id, queue, onClose, openLead, editLead, openScho
   const reassign = async t => { const { error } = await db.from('leads').update({ telecaller_id: t || null }).eq('id', l.id); if (error) toast(nice(error)); else done('Reassigned'); };
   const del = async () => { if (!confirm(`Delete ${l.name}? This cannot be undone.`)) return; const { error } = await db.from('leads').delete().eq('id', l.id); if (error) toast(nice(error)); else { toast('Lead deleted'); bump(); onClose(); } };
   const stepIdx = PIPELINE.indexOf(l.stage);
+  // 360° summary from the full history
+  const calls = hist.filter(h => h.type === 'Call'), reachedN = calls.filter(h => CALL_REACHED.includes(h.outcome) || h.outcome === 'Connected').length;
+  const lastAct = hist.find(h => !['Stage change'].includes(h.type));
+  const ago = ts => { const m = (Date.now() - Date.parse(ts)) / 6e4; return m < 1 ? 'just now' : m < 60 ? `${Math.round(m)} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`; };
+  const strip = [
+    ['Added', ago(l.created_at)],
+    ['Calls', calls.length ? `${calls.length} · ${reachedN} reached` : 'Not called yet'],
+    ['Last update', lastAct ? `${lastAct.type}${lastAct.outcome ? ' · ' + lastAct.outcome : ''} — ${nameOf(lastAct.by_user)}, ${ago(lastAct.created_at)}` : '—'],
+    ['Next', NO_FOLLOW.includes(l.stage) ? 'Closed' : l.next_follow_up ? `${l.next_action || 'Follow-up'} · ${whenText(l.next_follow_up, l.next_action_time)}` : 'Not set'],
+    ['Registration', PAID_STAGES.includes(l.stage) ? `Paid ₹${l.amount ?? fee()}${l.idea_at ? ' · idea submitted' : ''}` : l.stage === 'Payment pending' ? 'Waiting for payment' : 'Not paid'],
+  ];
   const tabs = [['call', 'Log call'], ['act', 'Other activity'], ...(!PAID_STAGES.includes(l.stage) ? [['pay', 'Payment']] : []), ...(PAID_STAGES.includes(l.stage) && !['Idea submitted','Shortlisted'].includes(l.stage) ? [['idea', 'Idea']] : [])];
   const info = [['Lead ID', l.code], ['Lead type', l.lead_type], ['Phone', l.phone], ['WhatsApp', l.whatsapp], ['Email', l.email], ['Grade', l.category], ['School', l.school_name],
     ['Place', [l.city, l.district].filter(Boolean).join(', ')], ['Parent', l.parent_name], ['Source', [l.source, l.campaign].filter(Boolean).join(' · ')],
@@ -1524,6 +1553,7 @@ function LeadDetail({ me, team, id, queue, onClose, openLead, editLead, openScho
       ${stepIdx < 0 && badge(l.stage)}
     </div>
 
+    <div className="l360">${strip.map(([k, v]) => html`<div key=${k}><span>${k}</span><b>${v}</b></div>`)}</div>
     ${!RO && html`<div className="seg" style=${{ marginBottom: 12 }}>${tabs.map(([k, t]) => html`<button key=${k} className=${panel === k ? 'on' : ''} onClick=${() => pickPanel(k)}>${t}</button>`)}</div>`}
     ${!RO && panel === 'call' && html`<div className="card pad" style=${{ marginBottom: 16 }}>
       <p className="lbl">Reached</p>
@@ -2211,7 +2241,7 @@ function Insights({ me, team, toast }) {
     setRaw(null); setErr(null);
     const since = pStart + 'T00:00:00+05:30';
     Promise.all([
-      fetchAll(() => db.from('leads').select('id,created_at,stage,paid_at,amount,source,lead_type,telecaller_id,district,school_name,next_follow_up,idea_at,temperature,lost_reason')),
+      fetchAll(() => db.from('leads').select(tcCols('id,created_at,stage,paid_at,amount,source,lead_type,telecaller_id,district,school_name,next_follow_up,idea_at,temperature,lost_reason'))),
       fetchAll(() => db.from('lead_activities').select('lead_id,type,outcome,by_user,created_at').gte('created_at', since)),
       fetchAll(() => db.from('schools').select('id,status,district,officer_id,next_follow_up,created_at')),
       fetchAll(() => db.from('outreach').select('school_id,type,outcome,officer_id,done_on').gte('done_on', pStart)),
@@ -2410,6 +2440,23 @@ function App() {
   const toast = m => { setToastMsg(m); setTimeout(() => setToastMsg(null), 2600); };
   const bump = () => setRefresh(k => k + 1);
   const [fbNeed, setFbNeed] = useState(false);
+  // LIVE: any change by anyone (telecaller call, payment, stage, school update…) refreshes every open screen within ~1 second
+  const [live, setLive] = useState('connecting'); const liveRef = useRef('connecting'); const [schemaOld, setSchemaOld] = useState(false);
+  useEffect(() => {
+    if (!me?.id) return;
+    db.from('leads').select('temperature').limit(1).then(({ error }) => { FEAT.tc = !error; setSchemaOld(!!error); if (error) bump(); });
+    let t = null, tt = null;
+    const refresh = () => { clearTimeout(t); t = setTimeout(() => setRefresh(k => k + 1), 800); };
+    const ch = db.channel('crm-live-' + me.id);
+    ['leads', 'lead_activities', 'schools', 'outreach', 'programmes'].forEach(tb => ch.on('postgres_changes', { event: '*', schema: 'public', table: tb }, refresh));
+    ch.on('postgres_changes', { event: '*', schema: 'public', table: 'team' }, () => { clearTimeout(tt); tt = setTimeout(() => reloadTeam?.(), 800); });
+    ch.on('postgres_changes', { event: '*', schema: 'public', table: 'lists' }, () => loadLists().then(refresh));
+    ch.subscribe(st => { const v = st === 'SUBSCRIBED' ? 'live' : st === 'CLOSED' ? 'off' : st === 'CHANNEL_ERROR' || st === 'TIMED_OUT' ? 'off' : 'connecting'; liveRef.current = v; setLive(v); });
+    const onVis = () => { if (document.visibilityState === 'visible') refresh(); };
+    document.addEventListener('visibilitychange', onVis); window.addEventListener('online', refresh);
+    const iv = setInterval(() => { if (document.visibilityState === 'visible' && liveRef.current !== 'live') refresh(); }, 30000);   // fallback if realtime is off
+    return () => { clearTimeout(t); clearTimeout(tt); clearInterval(iv); document.removeEventListener('visibilitychange', onVis); window.removeEventListener('online', refresh); db.removeChannel(ch); };
+  }, [me?.id]);
   useEffect(() => {
     if (me?.role !== 'admin' || !C.META_APP_ID || !fbsGet()) return;
     const tick = async () => { if (!fbsGet()) return;
@@ -2466,7 +2513,7 @@ function App() {
     <header className="top"><div className="in"><${Logo}/>
       ${both && html`<div className="mode-desk"><${ModeSwitch}/></div>`}
       <nav className="tabs">${tabs.map(([k, l]) => html`<button key=${k} className=${'tab' + (cur === k ? ' on' : '')} onClick=${() => go(k)}>${l}</button>`)}</nav>
-      <div className="who"><b>${me.name}</b>${RO ? html`<span className="small" style=${{ color: 'var(--brand)', fontWeight: 600, marginRight: 8 }}>View only ·</span>` : ''}<button className="small" style=${{ border: 0, background: 'none', color: 'var(--muted)', padding: 0, cursor: 'pointer' }} onClick=${() => db.auth.signOut()}>Sign out</button></div></div></header>
+      <div className="who"><span className=${'live ' + live} title=${live === 'live' ? 'Live — changes by the team appear instantly' : live === 'off' ? 'Live updates off — refreshing every 30 seconds. Admin: run update-realtime.sql' : 'Connecting…'}><i/>${live === 'live' ? 'Live' : live === 'off' ? 'Auto' : '…'}</span><b>${me.name}</b>${RO ? html`<span className="small" style=${{ color: 'var(--brand)', fontWeight: 600, marginRight: 8 }}>View only ·</span>` : ''}<button className="small" style=${{ border: 0, background: 'none', color: 'var(--muted)', padding: 0, cursor: 'pointer' }} onClick=${() => db.auth.signOut()}>Sign out</button></div></div></header>
     ${both && html`<div className="mode-mob"><${ModeSwitch}/></div>`}
     <main className="wrap" key=${m + cur + JSON.stringify(params)}>
       ${cur === 'dashboard' && html`<${Dashboard} ...${P} go=${go} key=${refreshKey}/>`}
@@ -2476,6 +2523,8 @@ function App() {
       ${cur === 'ldash' && html`<${LeadDashboard} ...${P} go=${go} reloadTeam=${reloadTeam}/>`}
       ${cur === 'leads' && html`<${Leads} ...${P} params=${params}/>`}
       ${cur === 'lreports' && html`<${LeadReports} ...${P}/>`}
+      ${schemaOld && me.role === 'admin' && html`<div className="msg warn" style=${{ marginBottom: 14 }}>Some telecaller features are switched off — run <b>update-telecaller-tools.sql</b> in Supabase → SQL Editor.</div>`}
+      ${live === 'off' && me.role === 'admin' && html`<div className="msg warn" style=${{ marginBottom: 14 }}>Live updates are off, so screens refresh every 30 seconds instead. Run <b>update-realtime.sql</b> in Supabase → SQL Editor to make them instant.</div>`}
       ${fbNeed && m === 'leads' && cur !== 'connect' && html`<div className="msg warn" style=${{ marginBottom: 14 }}>Facebook lead sync is paused — your Facebook login has expired. <button className="btn sm" style=${{ marginLeft: 8 }} onClick=${() => go('connect')}>Open Connect → Sync now</button></div>`}
       ${cur === 'insights' && html`<${Insights} me=${me} team=${team} toast=${toast}/>`}
       ${cur === 'connect' && html`<${Connect} toast=${toast}/>`}

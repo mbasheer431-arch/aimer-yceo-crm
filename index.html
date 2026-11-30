@@ -1765,8 +1765,29 @@ async function metaFn(action, body) {
 }
 /* ---------- Facebook leads straight from the browser (no Supabase function needed) ---------- */
 const FBS_KEY = 'yceo-fb-sync';
-const fbsGet = () => { try { return JSON.parse(localStorage.getItem(FBS_KEY) || 'null'); } catch { return null; } };
-const fbsSet = v => { try { v ? localStorage.setItem(FBS_KEY, JSON.stringify(v)) : localStorage.removeItem(FBS_KEY); } catch {} };
+// The connection (page + forms + last sync) is kept in Supabase so it shows on every device; this browser keeps a copy.
+const FBX = { cfg: undefined, shared: false };
+const fbsLocal = () => { try { return JSON.parse(localStorage.getItem(FBS_KEY) || 'null'); } catch { return null; } };
+const fbsGet = () => FBX.cfg !== undefined ? FBX.cfg : fbsLocal();
+const fbsSet = v => {
+  FBX.cfg = v || null;
+  try { v ? localStorage.setItem(FBS_KEY, JSON.stringify(v)) : localStorage.removeItem(FBS_KEY); } catch {}
+  if (FBX.shared) db.rpc('fb_sync_set', { p_value: v ? JSON.stringify(v) : null }).then(({ error }) => error && console.warn('fb_sync_set', error.message));
+};
+async function fbsLoad() {
+  const { data, error } = await db.rpc('fb_sync_get');
+  FBX.shared = !error;
+  let cfg = !error && data ? (() => { try { return JSON.parse(data); } catch { return null; } })() : null;
+  if (!cfg) cfg = fbsLocal();                                    // saved earlier in this browser → move it into the CRM
+  if (!cfg) {                                                    // connected earlier through the Supabase function → reuse that page and forms
+    const { data: rows } = await db.rpc('admin_meta_status');
+    const r = Array.isArray(rows) && rows[0];
+    if (r?.page_id) cfg = { page_id: r.page_id, page_name: r.page_name, forms: (r.forms || []).map(f => ({ id: f.id, name: f.name, type: f.type || (/prelim/i.test(f.name || '') ? 'Preliminary Programme' : 'Young CEO 2.0') })) };
+  }
+  FBX.cfg = cfg || null;
+  if (cfg && FBX.shared && !data) fbsSet(cfg);
+  return FBX.cfg;
+}
 const GRAPH = 'https://graph.facebook.com/v23.0';
 async function gget(url) {
   const r = await fetch(url); const j = await r.json().catch(() => ({}));
@@ -1850,8 +1871,8 @@ async function fbSync({ userToken, days, onProgress }) {
 
 function FbSync({ toast }) {
   const [cfg, setCfg] = useState(fbsGet()); const [flow, setFlow] = useState(null); const [busy, setBusy] = useState(''); const [err, setErr] = useState(null);
-  const [res, setRes] = useState(null); const [prog, setProg] = useState(null);
-  useEffect(() => { if (C.META_APP_ID) fbSdk().catch(() => {}); }, []);
+  const [res, setRes] = useState(null); const [prog, setProg] = useState(null); const [ready, setReady] = useState(false);
+  useEffect(() => { if (C.META_APP_ID) fbSdk().catch(() => {}); fbsLoad().then(c => { setCfg(c); setReady(true); }).catch(() => setReady(true)); }, []);
   const run = async (k, f) => { setBusy(k); setErr(null); try { await f(); } catch (e) { setErr(e.message || String(e)); } setBusy(''); setProg(null); };
   const connect = () => run('login', async () => {
     const t = await fbUserToken(true); const pages = await fbPages(t);
@@ -1889,12 +1910,14 @@ function FbSync({ toast }) {
     <div className="row" style=${{ justifyContent: 'space-between' }}><div><h2>Facebook lead forms</h2>
       <p className="small soft" style=${{ margin: '2px 0 0' }}>Brings Young CEO leads from your Facebook / Instagram lead forms into the CRM. Leads already in the CRM (same phone) are skipped.</p></div></div>
 
-    ${!cfg && !flow && html`<div style=${{ marginTop: 14 }}><button className="btn" style=${fbBtn} disabled=${!!busy} onClick=${connect}>
+    ${!ready && html`<p className="small muted" style=${{ marginTop: 12 }}>Loading the Facebook connection…</p>`}
+    ${ready && !FBX.shared && html`<div className="msg warn" style=${{ marginTop: 12 }}>The Facebook connection is only saved in this browser, so it disappears on other computers. Run <b>update-fb-sync.sql</b> in Supabase → SQL Editor to keep it in the CRM.</div>`}
+    ${ready && !cfg && !flow && html`<div style=${{ marginTop: 14 }}><button className="btn" style=${fbBtn} disabled=${!!busy} onClick=${connect}>
       <svg width="18" height="18" viewBox="0 0 24 24" fill="#fff" aria-hidden="true"><path d="M24 12a12 12 0 1 0-13.9 11.9v-8.4H7.1V12h3V9.4c0-3 1.8-4.7 4.5-4.7 1.3 0 2.7.2 2.7.2v2.9h-1.5c-1.5 0-2 .9-2 1.9V12h3.4l-.5 3.5h-2.9v8.4A12 12 0 0 0 24 12z"/></svg>
       ${busy === 'login' ? 'Opening Facebook…' : 'Connect with Facebook'}</button>
       <p className="small muted" style=${{ marginTop: 6 }}>Log in as an admin of the AIMER page, choose the page and the Young CEO forms. The last 90 days of leads are imported straight away.</p></div>`}
 
-    ${cfg && !flow && html`<div className="card pad" style=${{ marginTop: 12, background: 'var(--paper)' }}>
+    ${ready && cfg && !flow && html`<div className="card pad" style=${{ marginTop: 12, background: 'var(--paper)' }}>
       <div className="row" style=${{ justifyContent: 'space-between' }}>
         <div><b>✓ ${cfg.page_name}</b> <span className="badge b-Paid">Connected</span>
           <div className="small soft">${(cfg.forms || []).map(f => `${f.name} (${f.type === 'Preliminary Programme' ? 'Preliminary' : 'Young CEO 2.0'})`).join(', ')}</div>
@@ -1903,7 +1926,7 @@ function FbSync({ toast }) {
           <button className="btn" disabled=${!!busy} onClick=${() => syncNow(90)}>${busy === 'import' ? 'Importing…' : 'Re-check last 90 days'}</button>
           <button className="btn sm" disabled=${!!busy} onClick=${changeForms}>Change forms</button><button className="btn sm danger" disabled=${!!busy} onClick=${disconnect}>Disconnect</button></div>
       </div>
-      <p className="small muted" style=${{ margin: '10px 0 0' }}>While you have the CRM open on this computer, it checks Facebook for new leads every 10 minutes automatically.</p>
+      <p className="small muted" style=${{ margin: '10px 0 0' }}>${FBX.shared ? 'Saved in the CRM — stays connected on any computer or phone you sign in on. ' : ''}While the CRM is open, it checks Facebook for new leads every 10 minutes automatically.</p>
     </div>`}
 
     ${prog && html`<div className="msg" style=${{ marginTop: 10 }}>Working… ${prog.created} new · ${prog.already} already in CRM${prog.failed ? ` · ${prog.failed} skipped` : ''}</div>`}
@@ -2458,7 +2481,8 @@ function App() {
     return () => { clearTimeout(t); clearTimeout(tt); clearInterval(iv); document.removeEventListener('visibilitychange', onVis); window.removeEventListener('online', refresh); db.removeChannel(ch); };
   }, [me?.id]);
   useEffect(() => {
-    if (me?.role !== 'admin' || !C.META_APP_ID || !fbsGet()) return;
+    if (me?.role !== 'admin' || !C.META_APP_ID) return;
+    fbsLoad().catch(() => {});
     const tick = async () => { if (!fbsGet()) return;
       try { const t = await fbUserToken(false); if (!t) { setFbNeed(true); return; } setFbNeed(false);
         const r = await fbSync({ userToken: t }); if (r?.created) { toast(`${r.created} new Facebook lead${r.created === 1 ? '' : 's'} added`); bump(); } }

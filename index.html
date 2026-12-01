@@ -18,8 +18,8 @@ window.CRM_CONFIG = {
   SUPABASE_KEY: 'sb_publishable_uPbpTjBten60weQr9fmxsg_KRSwsjf1',      // public key, safe in the browser
   // Young CEO leads
   REG_FEE: 299,                                   // registration fee (₹)
-  PAYMENT_LINK: '',                               // paste your Razorpay / UPI payment link, e.g. https://rzp.io/l/aimer-yceo
-  IDEA_FORM_LINK: '',                             // paste the idea submission form link
+  PAYMENT_LINK: 'https://aimeryoungceo.com/form/',   // registration + Razorpay payment page (people who registered get their own link automatically)
+  IDEA_FORM_LINK: 'https://aimeryoungceo.com/detail-form',   // idea form (registered people get their own pre-filled link automatically)
   // Connect with Facebook (Meta Lead Ads) — see META-CONNECT-SETUP.md
   META_APP_ID: '1413799910830068',                                // Meta app → App settings → Basic → App ID
   META_CONFIG_ID: '1638394771091306',                             // Facebook Login for Business → Configurations → Configuration ID
@@ -325,7 +325,7 @@ const wa = n => n ? 'https://wa.me/' + n.replace(/\D/g, '').replace(/^0/, '').re
 const tel = n => n ? 'tel:' + n.replace(/\s/g, '') : null;
 const clean = t => (t || '').replace(/[%,()]/g, ' ').trim();
 // The programme that matters for a school: the next active one, else the latest
-const DB_VERSION = '2026-12-01';   // must match crm_version() in crm-all-updates.sql
+const DB_VERSION = '2026-12-01b';   // must match crm_version() in crm-all-updates.sql
 let RO = false;
 const FEAT = { tc: true };   // false until update-telecaller-tools.sql has been run — selects fall back to older columns
 const tcCols = cols => FEAT.tc ? cols : cols.split(',').filter(c => !['temperature', 'last_outcome', 'lost_reason', 'last_called_at'].includes(c.trim())).join(',');   // true for the CEO (view-only) role — hides every editing control
@@ -1174,8 +1174,11 @@ const istDate = iso => iso ? new Date(new Date(iso).getTime() + 5.5 * 3600e3).to
 const callers = team => team.filter(t => t.active && ['telecaller', 'coordinator'].includes(t.role));
 const fee = () => C.REG_FEE || 299;
 const inr = n => '₹' + Math.round(n || 0).toLocaleString('en-IN');
-const payMsg = (lead, me) => `Hi ${lead.name.split(' ')[0]}, this is ${me.name.split(' ')[0]} from AIMER Business School.\n\nAimer Young CEO 2.0 — ₹10 Lakh total prize money, with MediaOne TV & digital visibility.\n\nComplete your registration (₹${fee()}) here:\n${C.PAYMENT_LINK || '[payment link]'}\n\nAfter paying, please share the payment screenshot here.`;
-const ideaMsg = (lead, me) => `Hi ${lead.name.split(' ')[0]}, thank you for registering for Aimer Young CEO 2.0! 🎉\n\nNext step: submit your business idea here:\n${C.IDEA_FORM_LINK || '[idea submission link]'}\n\n— ${me.name.split(' ')[0]}, AIMER Business School`;
+// Each website registrant gets their own links: payment resumes their registration, idea form is pre-filled
+const payLinkFor = l => l.reg_token ? `https://aimeryoungceo.com/form/?resume=${encodeURIComponent(l.reg_token)}` : (l.pay_link || C.PAYMENT_LINK);
+const ideaLinkFor = l => l.reg_token ? `https://aimeryoungceo.com/detail-form?token=${encodeURIComponent(l.reg_token)}` : C.IDEA_FORM_LINK;
+const payMsg = (lead, me) => `Hi ${lead.name.split(' ')[0]}, this is ${me.name.split(' ')[0]} from AIMER Business School.\n\nAimer Young CEO 2.0 — ₹10 Lakh total prize money, with MediaOne TV & digital visibility.\n\nComplete your registration (₹${fee()}) here:\n${payLinkFor(lead)}\n\nYour registration is confirmed automatically as soon as the payment goes through.`;
+const ideaMsg = (lead, me) => `Hi ${lead.name.split(' ')[0]}, thank you for registering for Aimer Young CEO 2.0! 🎉\n\nNext step: submit your business idea here:\n${ideaLinkFor(lead)}\n\n— ${me.name.split(' ')[0]}, AIMER Business School`;
 const waText = (n, text) => n ? wa(n) + '?text=' + encodeURIComponent(text) : null;
 
 /* ---------- Daily targets (coordinator / admin) ---------- */
@@ -1538,7 +1541,8 @@ function LeadDetail({ me, team, id, queue, onClose, openLead, editLead, openScho
     ['Place', [l.city, l.district].filter(Boolean).join(', ')], ['Parent', l.parent_name], ['Source', [l.source, l.campaign].filter(Boolean).join(' · ')],
     ['Telecaller', nameOf(l.telecaller_id)], ['Added', fDate(istDate(l.created_at))], ['Remarks', l.remarks],
     ['How likely', l.temperature], ['Last call', l.last_outcome ? `${l.last_outcome}${l.last_called_at ? ' · ' + fDateTime(l.last_called_at) : ''}` : null], ['Why not registering', l.lost_reason]].filter(([k, v]) => v || !['How likely', 'Last call', 'Why not registering'].includes(k));
-  if (l.paid_at) info.push(['Payment', `${inr(l.amount)} · ${l.payment_mode || ''} · Ref ${l.payment_ref || '—'} · ${fDate(l.paid_at)}`]);
+  if (l.paid_at) info.push(['Payment', `${/Razorpay \(auto\)/.test(l.payment_mode || '') ? '✓ Verified on Razorpay · ' : ''}${inr(l.amount)} · ${(l.payment_mode || '').replace(' (auto)', '')} · Ref ${l.payment_ref || '—'} · ${fDate(l.paid_at)}`]);
+  if (l.reg_token) info.push(['Website registration', `${l.reg_token} · ${(l.reg_stage || '').replace(/_/g, ' ')}${l.reg_synced_at ? ' · updated ' + fDateTime(l.reg_synced_at) : ''}`]);
   if (l.idea_at) info.push(['Idea', [l.idea_title, l.idea_link].filter(Boolean).join(' · ') || 'Submitted ' + fDate(l.idea_at)]);
 
   return html`<${Modal} title=${l.name} sub=${html`${badge(l.stage)} ${tempTag(l.temperature)} ${typeTag(l.lead_type)} <span style=${{ marginLeft: 4 }}>${[l.category, l.school_name].filter(Boolean).join(' · ') || l.code}</span>${queue && pos >= 0 ? html`<span className="muted"> · ${pos + 1} of ${queue.length}</span>` : ''}`} onClose=${onClose}>
@@ -1959,6 +1963,76 @@ function FbSync({ toast }) {
   </div>`;
 }
 
+/* ---------- Website registrations + Razorpay → CRM (automatic) ---------- */
+function WebsiteSync({ toast }) {
+  const [st, setSt] = useState(null); const [sql, setSql] = useState(''); const [busy, setBusy] = useState(false);
+  const load = async () => {
+    const all = await db.from('leads').select('id', { count: 'exact', head: true }).not('reg_token', 'is', null);
+    if (all.error) return setSt({ missing: true });
+    const paid = await db.from('leads').select('id', { count: 'exact', head: true }).eq('payment_mode', 'Razorpay (auto)');
+    const last = await db.from('leads').select('reg_synced_at').not('reg_synced_at', 'is', null).order('reg_synced_at', { ascending: false }).limit(1);
+    setSt({ regs: all.count || 0, paid: paid.count || 0, last: last.data?.[0]?.reg_synced_at || null });
+  };
+  useEffect(() => { load(); }, []);
+  const makeSql = async () => { setBusy(true);
+    const { data: key, error } = await db.rpc('admin_get_intake_key'); setBusy(false);
+    if (error || !key) return toast(error ? nice(error) : 'No intake key yet');
+    const url = C.SUPABASE_URL.replace(/\/$/, '');
+    setSql(`-- AIMER Young CEO website → CRM link. Run in the WEBSITE's Supabase project (aimeryoungceo.com registrations), NOT the CRM project.
+-- Safe to run again. It also sends every existing registration to the CRM straight away.
+create extension if not exists pg_net with schema extensions;
+
+create or replace function public.crm_push(r public.registrations) returns void
+language plpgsql security definer set search_path = public, extensions as $f$
+begin
+  perform net.http_post(
+    url := '${url}/rest/v1/rpc/sync_registration',
+    body := jsonb_build_object('p_key', '${key}', 'p_reg', to_jsonb(r) || jsonb_build_object('members',
+      coalesce((select jsonb_agg(jsonb_build_object('name', m.name, 'whatsapp', m.whatsapp) order by m.position)
+                from public.members m where m.registration_id = r.id), '[]'::jsonb))),
+    headers := jsonb_build_object('Content-Type', 'application/json', 'apikey', '${C.SUPABASE_KEY}'),
+    timeout_milliseconds := 15000);
+end $f$;
+
+create or replace function public.crm_push_registration() returns trigger
+language plpgsql security definer set search_path = public as $f$
+begin perform public.crm_push(new); return new; end $f$;
+
+create or replace function public.crm_push_member() returns trigger
+language plpgsql security definer set search_path = public as $f$
+begin perform public.crm_push(r) from public.registrations r where r.id = new.registration_id; return new; end $f$;
+
+drop trigger if exists registrations_to_crm on public.registrations;
+create trigger registrations_to_crm after insert or update of stage, paid_at, payment_id, idea_submitted_at, primary_name, primary_whatsapp, payment_link_url
+  on public.registrations for each row execute function public.crm_push_registration();
+drop trigger if exists members_to_crm on public.members;
+create trigger members_to_crm after insert on public.members for each row execute function public.crm_push_member();
+
+-- Send all existing registrations now (the number shown = registrations sent)
+select count(*) as registrations_sent from (select public.crm_push(r) from public.registrations r) x;`);
+  };
+  const copy = async () => { try { await navigator.clipboard.writeText(sql); toast('Copied — paste it in the website’s Supabase SQL Editor'); } catch { toast('Select the text and copy it'); } };
+  return html`<div className="card pad" style=${{ marginBottom: 16 }}>
+    <h2>Website registrations & Razorpay payments</h2>
+    <p className="small soft" style=${{ margin: '2px 0 0' }}>Every registration on aimeryoungceo.com comes into the CRM automatically. When the student pays on Razorpay, the lead turns <b>Paid</b> with the payment ID; when they submit their idea or are shortlisted, the stage follows. Matched by phone number, so a Meta lead who registers stays one lead.</p>
+    ${st?.missing ? html`<div className="msg warn" style=${{ marginTop: 10 }}>Run <b>crm-all-updates.sql</b> in the CRM's Supabase first.</div>`
+      : st && html`<div className="row small" style=${{ gap: 18, marginTop: 12 }}>
+        <span><b style=${{ fontSize: 18 }}>${st.regs}</b> website registrations in the CRM</span>
+        <span><b style=${{ fontSize: 18, color: 'var(--ok)' }}>${st.paid}</b> paid, verified on Razorpay</span>
+        <span className=${st.last ? 'soft' : 'warn'}>${st.last ? 'Last update ' + fDateTime(st.last) : 'Not connected yet'}</span></div>`}
+    ${!st?.missing && html`<div style=${{ marginTop: 14 }}>
+      ${!sql ? html`<button className="btn primary" disabled=${busy} onClick=${makeSql}>${st?.last ? 'Show setup again' : 'Connect the website (one time)'}</button>`
+        : html`<ol className="small" style=${{ paddingLeft: 18, lineHeight: 1.7, margin: '0 0 10px' }}>
+            <li>Open <b>supabase.com</b> → the <b>website's</b> project (the one aimeryoungceo.com uses — <u>not</u> this CRM project).</li>
+            <li><b>SQL Editor</b> → New query → paste this → <b>Run</b>. It shows how many registrations it sent.</li>
+            <li>Come back here and refresh — the counts above fill in. New payments arrive within seconds.</li></ol>
+          <div className="row" style=${{ marginBottom: 8 }}><button className="btn primary" onClick=${copy}>Copy setup SQL</button><button className="btn" onClick=${load}>Refresh counts</button></div>
+          <textarea className="input" readOnly rows="8" style=${{ fontFamily: 'ui-monospace,monospace', fontSize: 11.5 }} value=${sql} onFocus=${e => e.target.select()} aria-label="Setup SQL"/>
+          <p className="small muted" style=${{ marginTop: 6 }}>This contains your CRM intake key — paste it only into the website's Supabase, never in chat or GitHub.</p>`}
+    </div>`}
+  </div>`;
+}
+
 /* ---------- Meta: check every link in the chain ---------- */
 function MetaHealth({ toast, onChanged }) {
   const [h, setH] = useState(null); const [busy, setBusy] = useState(''); const [pull, setPull] = useState(null);
@@ -2149,6 +2223,7 @@ document.getElementById('yceo-form').addEventListener('submit', async (e) => {
     <button className="btn sm" style=${{ position: 'absolute', top: 6, right: 6 }} onClick=${() => copy(text, label + ' copied')}>Copy</button></div>`;
   return html`
     <div className="head"><div><h1>Connect lead sources</h1><p>Bring Meta Lead Ads and website registrations straight into the CRM. Leads are shared with telecallers in turn.</p></div></div>
+    <${WebsiteSync} toast=${toast}/>
     <${FbSync} toast=${toast}/>
     <details className="card pad" style=${{ marginBottom: 16 }}><summary style=${{ cursor: 'pointer', fontWeight: 600 }}>Advanced: instant capture through the Supabase function (optional)</summary>
       <p className="small soft">Only needed if you want leads to arrive even when nobody has the CRM open. Requires the meta-leads function in Supabase.</p>

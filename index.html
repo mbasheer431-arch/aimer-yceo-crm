@@ -2191,7 +2191,7 @@ function Connect({ toast }) {
     const { data, error } = await db.rpc('admin_new_intake_key'); if (error) toast(nice(error)); else { setKey(data); toast('New key created'); } };
   const sendTest = async () => { const { data, error } = await db.rpc('capture_lead', { p_key: key, p_name: 'Test lead – delete me', p_phone: '9000000001', p_source: 'Website', p_campaign: 'Connection test' });
     setTest(error ? '❌ ' + nice(error) : data.status === 'created' ? '✅ Working — a test lead was created. Delete it from Leads.' : '✅ Working — the test lead already exists.'); };
-  const snippet = `<!-- Young CEO registration form: paste into aimeryoungceo.com -->
+  const snippet = `<!-- HTML form for a NEW landing page (not aimeryoungceo.com). Paste into a web page, NOT into Supabase. -->
 <form id="yceo-form">
   <input name="name" placeholder="Student name" required>
   <input name="phone" type="tel" placeholder="Phone / WhatsApp" required>
@@ -2256,11 +2256,11 @@ document.getElementById('yceo-form').addEventListener('submit', async (e) => {
       <p className="small muted" style=${{ marginTop: 8 }}>Use p_type "Preliminary Programme" for preliminary forms. Only p_key, p_name and p_phone are required. Same phone number twice = no duplicate; it's noted on the existing lead.</p>
     </div>
 
-    <div className="card pad">
-      <h2>Website form → CRM (aimeryoungceo.com)</h2>
-      <p className="small soft">Give this to whoever edits the website. Press <b>Show</b> on the intake key first so it's filled in. Ad tracking (utm_campaign) is captured automatically.</p>
+    <details className="card pad"><summary style=${{ cursor: 'pointer', fontWeight: 600 }}>Advanced: HTML form for a different website (not aimeryoungceo.com)</summary>
+      <div className="msg warn" style=${{ marginTop: 10 }}>This is <b>HTML for a web page</b>, not SQL — never paste it into Supabase. aimeryoungceo.com does not need it: use <b>Website registrations & Razorpay payments</b> at the top of this page.</div>
+      <p className="small soft">Only for a new landing page that has no registration form of its own. Press <b>Show</b> on the intake key first so it's filled in.</p>
       <${Code} text=${snippet} label="Form code"/>
-    </div>`;
+    </details>`;
 }
 
 /* ====================================================================

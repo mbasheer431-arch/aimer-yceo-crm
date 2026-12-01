@@ -1175,7 +1175,10 @@ const callers = team => team.filter(t => t.active && ['telecaller', 'coordinator
 const fee = () => C.REG_FEE || 299;
 const inr = n => '₹' + Math.round(n || 0).toLocaleString('en-IN');
 // Each website registrant gets their own links: payment resumes their registration, idea form is pre-filled
-const payLinkFor = l => l.reg_token ? `https://aimeryoungceo.com/form/?resume=${encodeURIComponent(l.reg_token)}` : (l.pay_link || C.PAYMENT_LINK);
+// Not registered yet (e.g. a Meta lead): the registration link carries the lead's ID, so the Razorpay payment comes back to THIS lead,
+// even if the student registers with another phone number (the website keeps utm_* tags with the registration).
+const payLinkFor = l => l.reg_token ? `https://aimeryoungceo.com/form/?resume=${encodeURIComponent(l.reg_token)}`
+  : `${(C.PAYMENT_LINK || 'https://aimeryoungceo.com/form/').replace(/\/?$/, '/')}?utm_source=crm&utm_medium=whatsapp&utm_campaign=telecaller&utm_content=${encodeURIComponent(l.code || '')}`;
 const ideaLinkFor = l => l.reg_token ? `https://aimeryoungceo.com/detail-form?token=${encodeURIComponent(l.reg_token)}` : C.IDEA_FORM_LINK;
 const payMsg = (lead, me) => `Hi ${lead.name.split(' ')[0]}, this is ${me.name.split(' ')[0]} from AIMER Business School.\n\nAimer Young CEO 2.0 — ₹10 Lakh total prize money, with MediaOne TV & digital visibility.\n\nComplete your registration (₹${fee()}) here:\n${payLinkFor(lead)}\n\nYour registration is confirmed automatically as soon as the payment goes through.`;
 const ideaMsg = (lead, me) => `Hi ${lead.name.split(' ')[0]}, thank you for registering for Aimer Young CEO 2.0! 🎉\n\nNext step: submit your business idea here:\n${ideaLinkFor(lead)}\n\n— ${me.name.split(' ')[0]}, AIMER Business School`;

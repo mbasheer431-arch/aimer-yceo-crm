@@ -325,6 +325,7 @@ const wa = n => n ? 'https://wa.me/' + n.replace(/\D/g, '').replace(/^0/, '').re
 const tel = n => n ? 'tel:' + n.replace(/\s/g, '') : null;
 const clean = t => (t || '').replace(/[%,()]/g, ' ').trim();
 // The programme that matters for a school: the next active one, else the latest
+const DB_VERSION = '2026-12-01';   // must match crm_version() in crm-all-updates.sql
 let RO = false;
 const FEAT = { tc: true };   // false until update-telecaller-tools.sql has been run — selects fall back to older columns
 const tcCols = cols => FEAT.tc ? cols : cols.split(',').filter(c => !['temperature', 'last_outcome', 'lost_reason', 'last_called_at'].includes(c.trim())).join(',');   // true for the CEO (view-only) role — hides every editing control
@@ -456,7 +457,7 @@ function Dashboard({ me, team, go, openSchool, openProgramme, toast }) {
     { n: due.filter(s => s.next_follow_up < today).length, l: 'Overdue follow-ups', alert: true, go: { follow: 'overdue' } },
   ];
   const nameOf = id => team.find(t => t.id === id)?.name || 'Unassigned';
-  const officers = team.filter(t => !['admin','telecaller'].includes(t.role) && t.active).map(t => {
+  const officers = team.filter(t => !['admin','telecaller','ceo'].includes(t.role) && t.active).map(t => {
     const roleTag = t.role === 'coordinator' ? ' (Coordinator)' : t.role === 'manager' ? ' (Manager)' : '';
     const mine = schools.filter(s => s.officer_id === t.id), a = acts.filter(x => x.officer_id === t.id);
     return { id: t.id, name: t.name + roleTag, schools: mine.length, calls: a.filter(x => x.type === 'Call').length,
@@ -542,7 +543,7 @@ function Schools({ me, team, params, openSchool, editSchool, refreshKey, bump, t
       const ids = (data || []).map(r => r.id); let pm = {};
       if (ids.length) { const { data: pr } = await db.from('programmes').select('id,code,school_id,date,start_time,type,status,expected,actual').in('school_id', ids);
         (pr || []).forEach(p => (pm[p.school_id] ||= []).push(p)); }
-      if (alive) { setRows(data || []); setTotal(count || 0); setSel([]); setProgs(pm); }
+      if (alive) { setRows(data || []); setTotal(count || 0); setSel(sel => sel.filter(id => (data || []).some(r => r.id === id))); setProgs(pm); }
     }, 250);
     return () => { alive = false; clearTimeout(t); };
   }, [q, status, district, officer, follow, prog, page, refreshKey]);
@@ -562,7 +563,7 @@ function Schools({ me, team, params, openSchool, editSchool, refreshKey, bump, t
       <input className="input" placeholder="Search name, ID, city, phone…" value=${q} onInput=${e => setQ(e.target.value)} aria-label="Search" style=${{ gridColumn: 'span 2' }}/>
       <${Select} value=${status} onChange=${setStatus} options=${STATUSES} blank="All stages" aria-label="Stage"/>
       <${Select} value=${district} onChange=${setDistrict} options=${C.DISTRICTS} blank="All districts" aria-label="District"/>
-      <${Select} value=${officer} onChange=${setOfficer} options=${[...(isMgr ? [] : [{ value: me.id, label: 'My schools' }]), { value: 'none', label: 'Unassigned' }, ...team.filter(t => t.active && t.role !== 'telecaller' && (isMgr || t.id !== me.id)).map(t => ({ value: t.id, label: t.name }))]} blank=${isMgr ? 'All officers' : 'All schools (shared list)'} aria-label="Officer"/>
+      <${Select} value=${officer} onChange=${setOfficer} options=${[...(isMgr ? [] : [{ value: me.id, label: 'My schools' }]), { value: 'none', label: 'Unassigned' }, ...team.filter(t => t.active && !['telecaller','ceo'].includes(t.role) && (isMgr || t.id !== me.id)).map(t => ({ value: t.id, label: t.name }))]} blank=${isMgr ? 'All officers' : 'All schools (shared list)'} aria-label="Officer"/>
       <${Select} value=${follow} onChange=${setFollow} options=${[{ value: 'today', label: 'Next action today' }, { value: 'overdue', label: 'Overdue' }]} blank="Any next action" aria-label="Next action"/>
       <${Select} value=${prog} onChange=${setProg} options=${[{ value: 'any', label: 'Has a programme' }, { value: 'upcoming', label: 'Programme upcoming' }, ...['Tentative','Confirmed','Rescheduled','Completed','Cancelled'].map(v => ({ value: v, label: 'Programme ' + v.toLowerCase() })), { value: 'none', label: 'No programme yet' }]} blank="Any programme status" aria-label="Programme"/>
     </div>
@@ -583,7 +584,7 @@ function Schools({ me, team, params, openSchool, editSchool, refreshKey, bump, t
           <td className=${s.officer_id === me.id ? 'ok' : s.officer_id ? '' : 'muted'}>${s.officer_id === me.id ? 'You' : nameOf(s.officer_id)}</td>
           <td>${fDate(s.last_contact)}</td><td>${s.next_action ? html`<div className="small">${s.next_action}</div>` : ''}<b className=${'small ' + (followState(s.next_follow_up) === 'overdue' ? 'bad' : followState(s.next_follow_up) === 'today' ? 'warn' : '')}>${whenText(s.next_follow_up, s.next_action_time)}</b></td></tr>`)}</tbody></table></div>
       ${isMgr && sel.length > 0 && html`<div className="row hide-sm" style=${{ marginTop: 10 }}><span className="small"><b>${sel.length} selected</b> — assign to</span>
-        <${Select} value="" onChange=${v => assign(v === 'none' ? null : v)} options=${[{ value: 'none', label: 'Unassigned' }, ...team.filter(t => t.active && !['telecaller'].includes(t.role)).map(t => ({ value: t.id, label: t.name }))]} blank="Choose officer…" style=${{ width: 230 }}/></div>`}
+        <${Select} value="" onChange=${v => assign(v === 'none' ? null : v)} options=${[{ value: 'none', label: 'Unassigned' }, ...team.filter(t => t.active && !['telecaller','ceo'].includes(t.role)).map(t => ({ value: t.id, label: t.name }))]} blank="Choose officer…" style=${{ width: 230 }}/></div>`}
       <div className="row" style=${{ justifyContent: 'space-between', marginTop: 12 }}><span className="small muted">Page ${page + 1} of ${pages}</span>
         <div className="row"><button className="btn sm" disabled=${page === 0} onClick=${() => setPage(page - 1)}>Previous</button><button className="btn sm" disabled=${page + 1 >= pages} onClick=${() => setPage(page + 1)}>Next</button></div></div>`}`;
 }
@@ -623,7 +624,7 @@ function SchoolForm({ me, team, school, onClose, onSaved, toast }) {
       <${Field} label="WhatsApp number"><input className="input" type="tel" value=${f.whatsapp || ''} onInput=${set('whatsapp')}/><//>
       <${Field} label="Email"><input className="input" type="email" value=${f.email || ''} onInput=${set('email')}/><//>
       <${Field} label="Student strength"><input className="input" type="number" min="0" value=${f.students ?? ''} onInput=${set('students')}/><//>
-      <${Field} label="Assigned officer">${isMgr ? html`<${Select} value=${f.officer_id} onChange=${set('officer_id')} options=${team.filter(t => t.active && t.role !== 'telecaller').map(t => ({ value: t.id, label: t.name }))} blank="Unassigned"/>` : html`<input className="input" disabled value=${me.name}/>`}<//>
+      <${Field} label="Assigned officer">${isMgr ? html`<${Select} value=${f.officer_id} onChange=${set('officer_id')} options=${team.filter(t => t.active && !['telecaller','ceo'].includes(t.role)).map(t => ({ value: t.id, label: t.name }))} blank="Unassigned"/>` : html`<input className="input" disabled value=${me.name}/>`}<//>
       <${Field} label="Lead source"><${Select} value=${f.source} onChange=${set('source')} options=${C.SOURCES} blank="—"/><//>
       <${Field} label="Stage"><${Select} value=${f.status} onChange=${set('status')} options=${STATUSES}/>
         <div className="chips" style=${{ gridTemplateColumns: '1fr', marginTop: 6 }}><${AddItem} kind="school_stage" toast=${toast} label="+ New stage" onAdded=${l => set('status')(l)}/></div><//>
@@ -664,7 +665,7 @@ function OutreachForm({ me, team, schoolId, status, onSaved, toast }) {
     <div className="form two">
       <${Field} label="Date"><input className="input" type="date" max=${todayStr()} required value=${f.done_on} onInput=${set('done_on')}/><//>
       <${Field} label="Outcome"><${Select} value=${f.outcome} onChange=${v => { set('outcome')(v); suggest(v, f.type); }} options=${OUTCOMES}/><//>
-      ${me.role !== 'officer' && html`<${Field} label="Officer"><${Select} value=${f.officer_id} onChange=${set('officer_id')} options=${team.filter(t => t.active && t.role !== 'telecaller').map(t => ({ value: t.id, label: t.name }))}/><//>`}
+      ${me.role !== 'officer' && html`<${Field} label="Officer"><${Select} value=${f.officer_id} onChange=${set('officer_id')} options=${team.filter(t => t.active && !['telecaller','ceo'].includes(t.role)).map(t => ({ value: t.id, label: t.name }))}/><//>`}
       <${Field} label="Remarks *" full><textarea className="input" rows="2" required placeholder="Who you spoke to and what they said" value=${f.remarks} onInput=${set('remarks')}/><//>
     </div>
     ${closing ? html`<p className="small muted">No next action needed — the school will be marked Not interested.</p>`
@@ -852,7 +853,7 @@ function ProgrammeForm({ me, team, programme, school, onClose, onSaved }) {
       <div className="form two" style=${{ gap: 10 }}><${Field} label="Starts *"><input className="input" type="time" required value=${(f.start_time || '').slice(0, 5)} onInput=${set('start_time')}/><//>
         <${Field} label="Ends *"><input className="input" type="time" required value=${(f.end_time || '').slice(0, 5)} onInput=${set('end_time')}/><//></div>
       <${Field} label="Expected students *"><input className="input" type="number" min="1" required value=${f.expected ?? ''} onInput=${set('expected')}/><//>
-      <${Field} label="Outreach officer">${isMgr ? html`<${Select} value=${f.officer_id} onChange=${set('officer_id')} options=${team.filter(t => t.active && !['coordinator','telecaller'].includes(t.role)).map(t => ({ value: t.id, label: t.name }))} blank="Choose…" required/>` : html`<input className="input" disabled value=${me.name}/>`}<//>
+      <${Field} label="Outreach officer">${isMgr ? html`<${Select} value=${f.officer_id} onChange=${set('officer_id')} options=${team.filter(t => t.active && !['coordinator','telecaller','ceo'].includes(t.role)).map(t => ({ value: t.id, label: t.name }))} blank="Choose…" required/>` : html`<input className="input" disabled value=${me.name}/>`}<//>
       <${Field} label="School coordinator"><input className="input" value=${f.coordinator || ''} onInput=${set('coordinator')}/><//>
       <${Field} label="Status"><${Select} value=${f.status} onChange=${set('status')} options=${P_STATUSES.filter(s => s !== 'Completed')}/><//>
       <${Field} label="Internal notes" full><textarea className="input" rows="2" value=${f.notes || ''} onInput=${set('notes')} placeholder="Transport, speakers, materials…"/><//>
@@ -926,7 +927,7 @@ async function buildReport(key, team, me) {
       .sort((a, b) => a.next_follow_up.localeCompare(b.next_follow_up)).map(s => ({ 'School ID': s.code, School: s.name, District: s.district, Contact: s.coordinator || s.principal, Phone: s.phone,
         Officer: nameOf(s.officer_id), Status: s.status, 'Last contact': s.last_contact, 'Next action': s.next_action, 'Due': s.next_follow_up, Time: s.next_action_time?.slice(0, 5), 'Days overdue': Math.round((Date.parse(today) - Date.parse(s.next_follow_up)) / 864e5) })) };
     const [A, P] = await Promise.all([fetchAll(() => db.from('outreach').select('officer_id,type')), fetchAll(() => db.from('programmes').select('officer_id,status,actual'))]);
-    return { Officers: team.filter(t => !['admin','telecaller'].includes(t.role)).map(t => { const mine = S.filter(s => s.officer_id === t.id), a = A.filter(x => x.officer_id === t.id), p = P.filter(x => x.officer_id === t.id && x.status === 'Completed');
+    return { Officers: team.filter(t => !['admin','telecaller','ceo'].includes(t.role)).map(t => { const mine = S.filter(s => s.officer_id === t.id), a = A.filter(x => x.officer_id === t.id), p = P.filter(x => x.officer_id === t.id && x.status === 'Completed');
       return { Officer: t.name, Active: t.active ? 'Yes' : 'No', Schools: mine.length, Calls: a.filter(x => x.type === 'Call').length, Visits: a.filter(x => x.type === 'School visit').length,
         Meetings: a.filter(x => x.type.includes('meeting')).length, 'WhatsApp / email / follow-ups': a.filter(x => ['WhatsApp','Email','Follow-up'].includes(x.type)).length,
         Confirmed: mine.filter(confirmed).length, 'Programmes completed': p.length, 'Students reached': p.reduce((s, x) => s + (x.actual || 0), 0),
@@ -978,7 +979,7 @@ function BulkUpload({ team, onClose, onDone }) {
     } catch { setErr('Could not read this file. Use .xlsx, .xls or .csv.'); }
     e.target.value = '';
   };
-  const findOfficer = v => { const x = v.toLowerCase(); return x ? team.find(t => t.active && t.role !== 'telecaller' && (t.email.toLowerCase() === x || t.name.toLowerCase() === x))?.id || null : null; };
+  const findOfficer = v => { const x = v.toLowerCase(); return x ? team.find(t => t.active && !['telecaller','ceo'].includes(t.role) && (t.email.toLowerCase() === x || t.name.toLowerCase() === x))?.id || null : null; };
   const run = async () => {
     let added = 0; const skipped = []; const seen = new Set();
     for (let i = 0; i < rows.length; i++) {
@@ -1287,9 +1288,9 @@ function LeadDashboard({ me, team, go, openLead, toast, bump, refreshKey, reload
 
     <div className="grid g2">
       <div className="card"><div className="item"><h2 className="grow">Call now</h2>
-        ${due.length > 0 && html`<button className="btn sm primary" onClick=${() => openLead(queue[0], queue)}>Start calling (${due.length})</button>`}</div>
+        ${isMgr && due.length > 0 && html`<button className="btn sm primary" onClick=${() => openLead(queue[0], queue)}>Start calling (${due.length})</button>`}</div>
         <div className="list">${due.slice(0, 12).map(l => html`<div key=${l.id} className="item">
-          <div className="grow click" onClick=${() => openLead(l.id, queue)}><div className="row" style=${{ gap: 6 }}><b className="trunc">${l.name}</b>${badge(l.stage)}</div>
+          <div className="grow click" onClick=${() => openLead(l.id, queue)}><div className="row" style=${{ gap: 6 }}><b className="trunc">${l.name}</b>${badge(l.stage)}${tempTag(l.temperature)}</div>
             <div className="trunc small"><b>${l.next_action || 'Follow-up call'}</b> <span className="muted">· ${[l.lead_type === 'Preliminary Programme' ? 'Preliminary' : '', l.category, l.school_name || l.source].filter(Boolean).join(' · ')}${isMgr ? ' · ' + (team.find(t => t.id === l.telecaller_id)?.name || 'Unassigned') : ''}</span></div></div>
           <span className=${'small ' + (l.next_follow_up < today ? 'bad' : 'warn')} style=${{ fontWeight: 700, textAlign: 'right' }}>${l.next_follow_up < today ? fShort(l.next_follow_up) : l.next_action_time ? fTime(l.next_action_time) : 'Today'}</span>
           <a className="icon" href=${tel(l.phone)} aria-label="Call">${I.phone}</a>
@@ -1329,6 +1330,7 @@ function Leads({ me, team, params, openLead, editLead, refreshKey, bump, toast }
   const [q, setQ] = useState(''); const [stage, setStage] = useState(params.stage || ''); const [source, setSource] = useState(params.source || '');
   const [cat, setCat] = useState(''); const [owner, setOwner] = useState(''); const [follow, setFollow] = useState(params.follow || ''); const [ltype, setLtype] = useState(params.ltype || '');
   const [temp, setTemp] = useState(params.temp || ''); const [lists, setLists] = useState(false);
+  const [sort, setSort] = useState(params.sort || (isMgr ? 'new' : 'next'));
   const [page, setPage] = useState(0); const [rows, setRows] = useState(null); const [total, setTotal] = useState(0);
   const [sel, setSel] = useState([]); const [bulk, setBulk] = useState(false);
   useEffect(() => { if (RO) return; if (params.add) editLead(null); if (params.bulk && isMgr) setBulk(true); }, []);
@@ -1344,13 +1346,14 @@ function Leads({ me, team, params, openLead, editLead, refreshKey, bump, toast }
       if (follow === 'due') x = x.lte('next_follow_up', todayStr()).not('stage', 'in', notDone);
       if (follow === 'overdue') x = x.lt('next_follow_up', todayStr()).not('stage', 'in', notDone);
       if (follow === 'today') x = x.eq('next_follow_up', todayStr()).not('stage', 'in', notDone);
+      if (sort === 'next') x = x.order('next_follow_up', { ascending: true, nullsFirst: false }).order('next_action_time', { ascending: true, nullsFirst: false });
       const { data, count, error } = await x.order('created_at', { ascending: false }).range(page * PAGE, page * PAGE + PAGE - 1);
       if (error) toast(nice(error));
-      if (alive) { setRows(data || []); setTotal(count || 0); setSel([]); }
+      if (alive) { setRows(data || []); setTotal(count || 0); setSel(sel => sel.filter(id => (data || []).some(r => r.id === id))); }
     }, 250);
     return () => { alive = false; clearTimeout(t); };
-  }, [q, stage, source, cat, owner, follow, ltype, temp, page, refreshKey]);
-  useEffect(() => setPage(0), [q, stage, source, cat, owner, follow, ltype, temp]);
+  }, [q, stage, source, cat, owner, follow, ltype, temp, sort, page, refreshKey]);
+  useEffect(() => setPage(0), [q, stage, source, cat, owner, follow, ltype, temp, sort]);
   const nameOf = id => team.find(t => t.id === id)?.name || 'Unassigned';
   const pages = Math.max(1, Math.ceil(total / PAGE));
   const assign = async to => { if (!sel.length) return;
@@ -1368,6 +1371,7 @@ function Leads({ me, team, params, openLead, editLead, refreshKey, bump, toast }
       <${Select} value=${ltype} onChange=${setLtype} options=${LEAD_TYPES} blank="All lead types" aria-label="Lead type"/>
       <${Select} value=${stage} onChange=${setStage} options=${LEAD_STAGES} blank="All stages" aria-label="Stage"/>
       <${Select} value=${temp} onChange=${setTemp} options=${TEMPS.map(t => ({ value: t, label: t + ' leads' }))} blank="Hot, warm & cold" aria-label="How likely"/>
+      <${Select} value=${sort} onChange=${setSort} options=${[{ value: 'next', label: 'Sort: next action first' }, { value: 'new', label: 'Sort: newest first' }]} aria-label="Sort"/>
       <${Select} value=${follow} onChange=${setFollow} options=${[{ value: 'due', label: 'Next action due' }, { value: 'today', label: 'Due today' }, { value: 'overdue', label: 'Overdue' }]} blank="Any next action" aria-label="Next action"/>
       <${Select} value=${source} onChange=${setSource} options=${LEAD_SOURCES} blank="All sources" aria-label="Source"/>
       <${Select} value=${cat} onChange=${setCat} options=${LEAD_CATS} blank="All grades" aria-label="Grade"/>
@@ -2467,9 +2471,10 @@ function App() {
   const [live, setLive] = useState('connecting'); const liveRef = useRef('connecting'); const [schemaOld, setSchemaOld] = useState(false);
   useEffect(() => {
     if (!me?.id) return;
-    db.from('leads').select('temperature').limit(1).then(({ error }) => { FEAT.tc = !error; setSchemaOld(!!error); if (error) bump(); });
+    db.from('leads').select('temperature').limit(1).then(({ error }) => { FEAT.tc = !error; if (error) bump(); });
+    if (me.role === 'admin') db.rpc('crm_version').then(({ data, error }) => setSchemaOld(error || !data || data < DB_VERSION ? (data || 'none') : false));
     let t = null, tt = null;
-    const refresh = () => { clearTimeout(t); t = setTimeout(() => setRefresh(k => k + 1), 800); };
+    const refresh = () => { clearTimeout(t); t = setTimeout(() => setRefresh(k => k + 1), 1500); };
     const ch = db.channel('crm-live-' + me.id);
     ['leads', 'lead_activities', 'schools', 'outreach', 'programmes'].forEach(tb => ch.on('postgres_changes', { event: '*', schema: 'public', table: tb }, refresh));
     ch.on('postgres_changes', { event: '*', schema: 'public', table: 'team' }, () => { clearTimeout(tt); tt = setTimeout(() => reloadTeam?.(), 800); });
@@ -2547,7 +2552,7 @@ function App() {
       ${cur === 'ldash' && html`<${LeadDashboard} ...${P} go=${go} reloadTeam=${reloadTeam}/>`}
       ${cur === 'leads' && html`<${Leads} ...${P} params=${params}/>`}
       ${cur === 'lreports' && html`<${LeadReports} ...${P}/>`}
-      ${schemaOld && me.role === 'admin' && html`<div className="msg warn" style=${{ marginBottom: 14 }}>Some telecaller features are switched off — run <b>update-telecaller-tools.sql</b> in Supabase → SQL Editor.</div>`}
+      ${schemaOld && me.role === 'admin' && html`<div className="msg warn" style=${{ marginBottom: 14 }}><b>Database update needed.</b> Run <b>crm-all-updates.sql</b> in Supabase → SQL Editor (paste the whole file → Run). It is safe to run any time and fixes features that aren’t saving correctly.${schemaOld !== 'none' ? ` Your database is on version ${schemaOld}; this CRM needs ${DB_VERSION}.` : ''}</div>`}
       ${live === 'off' && me.role === 'admin' && html`<div className="msg warn" style=${{ marginBottom: 14 }}>Live updates are off, so screens refresh every 30 seconds instead. Run <b>update-realtime.sql</b> in Supabase → SQL Editor to make them instant.</div>`}
       ${fbNeed && m === 'leads' && cur !== 'connect' && html`<div className="msg warn" style=${{ marginBottom: 14 }}>Facebook lead sync is paused — your Facebook login has expired. <button className="btn sm" style=${{ marginLeft: 8 }} onClick=${() => go('connect')}>Open Connect → Sync now</button></div>`}
       ${cur === 'insights' && html`<${Insights} me=${me} team=${team} toast=${toast}/>`}

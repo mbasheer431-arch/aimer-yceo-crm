@@ -165,6 +165,20 @@ td{padding:11px 14px;border-top:1px solid var(--line);font-size:14px;vertical-al
 .l360{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:10px;overflow:hidden;margin:0 0 14px}
 .l360>div{background:var(--card);padding:8px 10px;min-width:0}.l360 span{display:block;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}.l360 b{display:block;font-size:12.5px;font-weight:600;overflow-wrap:anywhere}
 @media(max-width:700px){.l360{grid-template-columns:1fr 1fr}.l360>div:last-child{grid-column:span 2}}
+.bell-wrap{position:relative;margin-left:auto}.bell-wrap+.who{margin-left:14px}
+.bell{position:relative;border:1px solid var(--line);background:var(--card);border-radius:10px;width:40px;height:40px;display:grid;place-items:center;color:var(--soft);cursor:pointer}
+.bell.has{color:var(--brand);border-color:var(--brand)}.bell-n{position:absolute;top:-6px;right:-6px;min-width:18px;height:18px;padding:0 4px;border-radius:9px;background:var(--bad);color:#fff;font-size:11px;font-weight:700;display:grid;place-items:center}
+.bell-pop{position:absolute;right:0;top:48px;width:min(360px,calc(100vw - 24px));z-index:60;box-shadow:0 12px 32px rgba(0,0,0,.16);overflow:hidden}
+@media(max-width:700px){.bell-pop{position:fixed;left:12px;right:12px;top:64px;width:auto}}
+.cal-scroll{overflow-x:auto;padding-bottom:6px}.cal-grid{display:grid;gap:8px;min-width:min-content}
+.cal-col{background:var(--card);border:1px solid var(--line);border-radius:10px;display:flex;flex-direction:column;min-height:260px}
+.cal-col.today{border-color:var(--brand);box-shadow:inset 0 3px 0 var(--brand)}.cal-col.past{opacity:.6}.cal-col.overdue{border-color:color-mix(in srgb,var(--bad) 50%,var(--line))}
+.cal-head{display:flex;justify-content:space-between;align-items:center;padding:8px 10px;border-bottom:1px solid var(--line);font-size:13px}
+.cal-body{padding:6px;display:grid;gap:6px;align-content:start;max-height:560px;overflow-y:auto}
+.cal-card{border:1px solid var(--line);border-left:3px solid var(--s1);border-radius:8px;padding:6px 8px;background:var(--card);cursor:pointer;font-size:13px;min-width:0}
+.cal-card.hot{border-left-color:var(--s2)}.cal-card:hover{border-color:var(--brand)}.cal-card[draggable=true]{cursor:grab}
+.cal-hour{display:grid;grid-template-columns:72px 1fr;border-bottom:1px solid var(--line);min-height:46px}.cal-hour:last-child{border-bottom:0}
+.cal-hl{padding:8px 10px;font-size:12px;color:var(--muted);border-right:1px solid var(--line)}.cal-hb{padding:6px;display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:6px;align-content:start}
 .dot{display:inline-block;width:10px;height:10px;border-radius:3px;flex:none}
 </style>
 </head>
@@ -265,7 +279,7 @@ const fDate = d => d ? `${+d.slice(8, 10)} ${MONTHS[+d.slice(5, 7) - 1]} ${d.sli
 const fShort = d => d ? `${+d.slice(8, 10)} ${MONTHS[+d.slice(5, 7) - 1]}` : '—';
 const fTime = t => { if (!t) return ''; let [h, m] = t.split(':').map(Number); const ap = h >= 12 ? 'pm' : 'am'; h = h % 12 || 12; return `${h}:${String(m).padStart(2, '0')} ${ap}`; };
 const SCHOOL_ACTIONS = ['First call','Follow-up call','WhatsApp follow-up','Visit school','Principal meeting','Coordinator meeting','Send proposal','Confirm programme date','Schedule programme','Send programme reminder'];
-const LEAD_ACTIONS = ['First call','Follow-up call','WhatsApp follow-up','Send payment link','Check payment','Send idea form','Check idea submission','Call parent','Call back — registered again'];
+const LEAD_ACTIONS = ['First call','Follow-up call','Evening call','Final try','WhatsApp follow-up','Send payment link','Check payment','Payment follow-up','Send idea form','Check idea submission','Call parent','Call back — registered again'];
 const whenText = (d, t) => !d ? '—' : (d === todayStr() ? 'Today' : d === addDays(todayStr(), 1) ? 'Tomorrow' : d < todayStr() ? fShort(d) + ' (overdue)' : weekday(d) + ' ' + fShort(d)) + (t ? ', ' + fTime(t) : '');
 const byWhen = (a, b) => (a.next_follow_up || '9').localeCompare(b.next_follow_up || '9') || (a.next_action_time || '99').localeCompare(b.next_action_time || '99');
 // a time a few hours from now (India time); after 6 pm it rolls to 10 am tomorrow
@@ -280,6 +294,17 @@ function suggestSchool(outcome, type, status) {
   if (outcome === 'No response') return type === 'Call' ? ['WhatsApp follow-up', t, ''] : ['Follow-up call', addDays(t, 1), '11:00'];
   return status === 'Confirmed' || status === 'Programme scheduled' ? ['Confirm programme date', addDays(t, 3), ''] : ['Follow-up call', addDays(t, 3), ''];
 }
+// Follow-up schedule for unanswered calls: 2 hours later → this evening → tomorrow morning → day 3 → day 7
+const nowIST = () => { const d = new Date(Date.now() + 5.5 * 3600e3); return d.getUTCHours() * 60 + d.getUTCMinutes(); };
+const MISSED_PLAN = ['Call again in 2 hours', 'Evening call (6:30 pm)', 'Next morning (11 am)', 'Final try on day 3', 'Last try on day 7'];
+function missedCallPlan(attempt) {
+  const t = todayStr(), m = nowIST();
+  if (attempt <= 1) return ['Follow-up call', ...laterToday(2)];
+  if (attempt === 2) return m < 18 * 60 ? ['Evening call', t, '18:30'] : ['Follow-up call', addDays(t, 1), '11:00'];
+  if (attempt === 3) return ['Follow-up call', addDays(t, 1), '11:00'];
+  if (attempt === 4) return ['Final try', addDays(t, 3), '17:00'];
+  return ['Final try', addDays(t, 7), '17:00'];
+}
 // Suggested next step after a lead call: [action, date, time]
 function suggestLead(outcome, lead) {
   const t = todayStr(), paid = ['Paid','Idea submitted','Shortlisted'].includes(lead.stage), miss = lead.no_answer_count || 0;
@@ -292,7 +317,7 @@ function suggestLead(outcome, lead) {
   if (outcome === 'Needs details') return ['WhatsApp follow-up', t, ''];
   if (outcome === 'Connected') return lead.stage === 'Payment pending' ? ['Check payment', addDays(t, 1), ''] : ['Follow-up call', addDays(t, 2), ''];
   if (outcome === 'Call back later') return ['Follow-up call', ...laterToday(3)];
-  if (['No answer','Busy','Switched off'].includes(outcome)) return miss >= 1 ? ['WhatsApp follow-up', t, ''] : ['Follow-up call', ...laterToday(3)];
+  if (['No answer','Busy','Switched off'].includes(outcome)) return missedCallPlan(miss + 1);
   return ['Follow-up call', addDays(t, 1), ''];
 }
 function NextAction({ actions, value, onChange, required }) {   // value: { action, date, time }
@@ -325,7 +350,7 @@ const wa = n => n ? 'https://wa.me/' + n.replace(/\D/g, '').replace(/^0/, '').re
 const tel = n => n ? 'tel:' + n.replace(/\s/g, '') : null;
 const clean = t => (t || '').replace(/[%,()]/g, ' ').trim();
 // The programme that matters for a school: the next active one, else the latest
-const DB_VERSION = '2026-12-01b';   // must match crm_version() in crm-all-updates.sql
+const DB_VERSION = '2026-12-04';   // must match crm_version() in crm-all-updates.sql
 let RO = false;
 const FEAT = { tc: true };   // false until update-telecaller-tools.sql has been run — selects fall back to older columns
 const tcCols = cols => FEAT.tc ? cols : cols.split(',').filter(c => !['temperature', 'last_outcome', 'lost_reason', 'last_called_at'].includes(c.trim())).join(',');   // true for the CEO (view-only) role — hides every editing control
@@ -1266,7 +1291,7 @@ function LeadDashboard({ me, team, go, openLead, toast, bump, refreshKey, reload
   const meter = (n, t) => html`<div className="meter"><i style=${{ width: Math.min(100, t ? n / t * 100 : 0) + '%', background: t && n >= t ? 'var(--ok)' : 'var(--brand)' }}/></div>`;
   const myDay = !isMgr && html`<div className="card pad" style=${{ marginBottom: 16 }}>
     <div className="row" style=${{ justifyContent: 'space-between' }}><h2>My day</h2>
-      ${myQueue.length > 0 && html`<button className="btn primary" onClick=${() => openLead(myQueue[0], myQueue)}>${I.phone} Start calling (${myQueue.length})</button>`}</div>
+      <div className="row"><button className="btn" onClick=${() => go('lreports')}>Today's report</button>${myQueue.length > 0 && html`<button className="btn primary" onClick=${() => openLead(myQueue[0], myQueue)}>${I.phone} Start calling (${myQueue.length})</button>`}</div></div>
     <div className="grid g2" style=${{ marginTop: 12, gap: 18 }}>
       <div><div className="row small" style=${{ justifyContent: 'space-between' }}><span>Calls today</span><b>${myCallsToday.length} / ${tC}</b></div>${meter(myCallsToday.length, tC)}
         <p className="small soft" style=${{ margin: '6px 0 0' }}>${reachedToday} reached · ${myCallsToday.length - reachedToday} not reached · ${warmToday} interested</p></div>
@@ -1311,7 +1336,7 @@ function LeadDashboard({ me, team, go, openLead, toast, bump, refreshKey, reload
     </div>
 
     ${isMgr && html`<div className="grid g2" style=${{ marginTop: 16 }}>
-      <div className="card scroll"><div className="item"><h2 className="grow">Telecaller performance</h2>${!RO && html`<button className="btn sm" onClick=${() => setTargets(true)}>Daily targets</button>`}</div>
+      <div className="card scroll"><div className="item"><h2 className="grow">Telecaller performance</h2><button className="btn sm" onClick=${() => go('lreports')}>Daily report</button>${!RO && html` <button className="btn sm" onClick=${() => setTargets(true)}>Daily targets</button>`}</div>
         <table><thead><tr><th>Telecaller</th><th className="r">Leads</th><th className="r">Calls today</th><th className="r">Paid today</th><th className="r">Not called</th><th className="r">Due</th><th className="r">Paid</th><th className="r">Conv.</th></tr></thead>
         <tbody>${people.map(o => html`<tr key=${o.id}><td><b>${o.name}</b></td><td className="r">${o.leads}</td><td className=${'r' + (o.calls >= o.tC ? ' ok' : '')}>${o.calls} <span className="muted">/ ${o.tC}</span></td><td className=${'r' + (o.pt >= o.tP && o.tP ? ' ok' : '')}>${o.pt} <span className="muted">/ ${o.tP}</span></td><td className=${'r' + (o.fresh ? ' warn' : '')}>${o.fresh}</td><td className=${'r' + (o.due ? ' bad' : '')}>${o.due}</td><td className="r ok"><b>${o.paid}</b></td><td className="r">${o.conv}%</td></tr>`)}
         ${!people.length && html`<tr><td colSpan="8" className="muted">Add telecallers in the Team tab.</td></tr>`}</tbody></table></div>
@@ -1331,12 +1356,20 @@ function LeadDashboard({ me, team, go, openLead, toast, bump, refreshKey, reload
 }
 
 /* ---------- Leads list ---------- */
-function Leads({ me, team, params, openLead, editLead, refreshKey, bump, toast }) {
+function Leads(props) {
+  const [view, setView] = useState(() => props.params.view || (() => { try { return localStorage.getItem('yceo-lview') || 'list'; } catch { return 'list'; } })());
+  const pick = v => { setView(v); try { localStorage.setItem('yceo-lview', v); } catch {} };
+  return html`<div className="seg" role="tablist" aria-label="Leads view" style=${{ marginBottom: 14 }}>
+      <button className=${view === 'list' ? 'on' : ''} onClick=${() => pick('list')}>List</button>
+      <button className=${view === 'calendar' ? 'on' : ''} onClick=${() => pick('calendar')}>Calendar</button></div>
+    ${view === 'calendar' ? html`<${LeadCalendar} ...${props}/>` : html`<${LeadList} ...${props}/>`}`;
+}
+function LeadList({ me, team, params, openLead, editLead, refreshKey, bump, toast }) {
   const isMgr = me.role !== 'telecaller';
   const [q, setQ] = useState(''); const [stage, setStage] = useState(params.stage || ''); const [source, setSource] = useState(params.source || '');
   const [cat, setCat] = useState(''); const [owner, setOwner] = useState(''); const [follow, setFollow] = useState(params.follow || ''); const [ltype, setLtype] = useState(params.ltype || '');
   const [temp, setTemp] = useState(params.temp || ''); const [lists, setLists] = useState(false);
-  const [sort, setSort] = useState(params.sort || (isMgr ? 'new' : 'next'));
+  const [sort, setSort] = useState(params.sort || (isMgr ? 'new' : 'next')); const [tpls, setTpls] = useState(false); const [camp, setCamp] = useState(false);
   const [page, setPage] = useState(0); const [rows, setRows] = useState(null); const [total, setTotal] = useState(0);
   const [sel, setSel] = useState([]); const [bulk, setBulk] = useState(false);
   useEffect(() => { if (RO) return; if (params.add) editLead(null); if (params.bulk && isMgr) setBulk(true); }, []);
@@ -1369,9 +1402,11 @@ function Leads({ me, team, params, openLead, editLead, refreshKey, bump, toast }
 
   return html`
     <div className="head"><div><h1>Leads</h1><p>${total} lead${total === 1 ? '' : 's'}${isMgr ? '' : ' assigned to you'}</p></div>
-      <div className="row">${isMgr && !RO && html`<button className="btn" onClick=${() => setLists(true)}>Reasons & activities</button>`}${isMgr && !RO && html`<button className="btn" onClick=${() => setBulk(true)}>Bulk upload</button>`}${!RO && html`<button className="btn primary" onClick=${() => editLead(null)}>+ Add lead</button>`}</div></div>
+      <div className="row">${isMgr && !RO && html`<button className="btn" onClick=${() => setCamp(true)}>WhatsApp campaign</button>`}${isMgr && !RO && html`<button className="btn" onClick=${() => setTpls(true)}>WhatsApp templates</button>`}${isMgr && !RO && html`<button className="btn" onClick=${() => setLists(true)}>Reasons & activities</button>`}${isMgr && !RO && html`<button className="btn" onClick=${() => setBulk(true)}>Bulk upload</button>`}${!RO && html`<button className="btn primary" onClick=${() => editLead(null)}>+ Add lead</button>`}</div></div>
     ${bulk && html`<${LeadBulkUpload} me=${me} team=${team} onClose=${() => setBulk(false)} onDone=${bump}/>`}
     ${lists && html`<${ListsManager} leads onClose=${() => setLists(false)} toast=${toast} onChanged=${() => {}}/>`}
+    ${tpls && html`<${TemplatesManager} onClose=${() => setTpls(false)} toast=${toast}/>`}
+    ${camp && html`<${CampaignExport} onClose=${() => setCamp(false)} toast=${toast}/>`}
     <div className="card pad" style=${{ display: 'grid', gap: 10, gridTemplateColumns: 'repeat(auto-fit,minmax(160px,1fr))', marginBottom: 14 }}>
       <input className="input" placeholder="Search name, phone, ID, school…" value=${q} onInput=${e => setQ(e.target.value)} aria-label="Search" style=${{ gridColumn: 'span 2' }}/>
       <${Select} value=${ltype} onChange=${setLtype} options=${LEAD_TYPES} blank="All lead types" aria-label="Lead type"/>
@@ -1539,7 +1574,7 @@ function LeadDetail({ me, team, id, queue, onClose, openLead, editLead, openScho
     ['Next', NO_FOLLOW.includes(l.stage) ? 'Closed' : l.next_follow_up ? `${l.next_action || 'Follow-up'} · ${whenText(l.next_follow_up, l.next_action_time)}` : 'Not set'],
     ['Registration', PAID_STAGES.includes(l.stage) ? `Paid ₹${l.amount ?? fee()}${l.idea_at ? ' · idea submitted' : ''}` : l.stage === 'Payment pending' ? 'Waiting for payment' : 'Not paid'],
   ];
-  const tabs = [['call', 'Log call'], ['act', 'Other activity'], ...(!PAID_STAGES.includes(l.stage) ? [['pay', 'Payment']] : []), ...(PAID_STAGES.includes(l.stage) && !['Idea submitted','Shortlisted'].includes(l.stage) ? [['idea', 'Idea']] : [])];
+  const tabs = [['call', 'Log call'], ['wa', 'WhatsApp'], ['act', 'Other activity'], ...(!PAID_STAGES.includes(l.stage) ? [['pay', 'Payment']] : []), ...(PAID_STAGES.includes(l.stage) && !['Idea submitted','Shortlisted'].includes(l.stage) ? [['idea', 'Idea']] : [])];
   const info = [['Lead ID', l.code], ['Lead type', l.lead_type], ['Phone', l.phone], ['WhatsApp', l.whatsapp], ['Email', l.email], ['Grade', l.category], ['School', l.school_name],
     ['Place', [l.city, l.district].filter(Boolean).join(', ')], ['Parent', l.parent_name], ['Source', [l.source, l.campaign].filter(Boolean).join(' · ')],
     ['Telecaller', nameOf(l.telecaller_id)], ['Added', fDate(istDate(l.created_at))], ['Remarks', l.remarks],
@@ -1586,7 +1621,7 @@ function LeadDetail({ me, team, id, queue, onClose, openLead, editLead, openScho
           : html`<p className="small muted" style=${{ margin: 0 }}>No next action — this lead will be closed as ${stageTo}.</p>`}
       </div>`}
       <button className="btn primary" style=${{ marginTop: 14 }} disabled=${busy} onClick=${logCall}>${busy ? 'Saving…' : nextId ? 'Save & next lead' : 'Save call'}</button>
-      ${l.no_answer_count > 0 && !late && html`<span className="small muted" style=${{ marginLeft: 10 }}>${l.no_answer_count} unanswered in a row${l.no_answer_count >= 2 ? ' — one more suggests Not reachable' : ''}</span>`}
+      ${l.no_answer_count > 0 && !late && html`<span className="small muted" style=${{ marginLeft: 10 }}>${l.no_answer_count} unanswered in a row · if this one isn't answered: ${MISSED_PLAN[Math.min(l.no_answer_count, 4)].toLowerCase()}${l.no_answer_count >= 2 ? ' (lead turns Not reachable)' : ''}</span>`}
     </div>`}
     ${!RO && panel === 'act' && html`<div className="card pad" style=${{ marginBottom: 16, display: 'grid', gap: 14 }}>
       <div><p className="lbl">Activity</p><div className="pills">${LEAD_ACT_TYPES.map(o => html`<button type="button" key=${o} className=${'pill' + (act === o ? ' on' : '')} onClick=${() => setAct(o)}>${o}</button>`)}
@@ -1599,6 +1634,7 @@ function LeadDetail({ me, team, id, queue, onClose, openLead, editLead, openScho
       ${!closing && html`<${NextAction} actions=${LEAD_ACTIONS} value=${nx} onChange=${setNx} required/>`}
       <div><button className="btn primary" disabled=${busy} onClick=${logAct}>${busy ? 'Saving…' : 'Save activity'}</button></div>
     </div>`}
+    ${!RO && panel === 'wa' && html`<div className="card pad" style=${{ marginBottom: 16 }}><${WhatsAppPanel} l=${l} me=${me} toast=${toast} onLogged=${m => { toast(m); load(); bump?.(); }}/></div>`}
     ${!RO && panel === 'pay' && html`<div className="card pad" style=${{ marginBottom: 16 }}><div className="form two">
       <${Field} label="Amount (₹)"><input className="input" type="number" min="1" value=${pay.amount} onInput=${e => setPay({ ...pay, amount: e.target.value })}/><//>
       <${Field} label="Paid on"><input className="input" type="date" max=${todayStr()} value=${pay.date} onInput=${e => setPay({ ...pay, date: e.target.value })}/><//>
@@ -1734,7 +1770,7 @@ async function buildLeadReport(key, team, range) {
       Paid: p.length, 'Conversion %': mine.length ? Math.round(p.length / mine.length * 100) : 0, Revenue: p.reduce((s, l) => s + (+l.amount || 0), 0),
       'Ideas submitted': mine.filter(l => ['Idea submitted','Shortlisted'].includes(l.stage)).length }; }) };
 }
-function LeadReports({ me, team, toast }) {
+function LeadTables({ me, team, toast }) {
   const [key, setKey] = useState(me.role === 'telecaller' ? 'due' : 'callers'); const [data, setData] = useState(null); const [sheet, setSheet] = useState(0);
   const [from, setFrom] = useState(''); const [to, setTo] = useState(''); const [rtype, setRtype] = useState('');
   useEffect(() => { setData(null); setSheet(0); buildLeadReport(key, team, { from, to, type: rtype }).then(setData).catch(e => toast(nice(e))); }, [key, from, to, rtype]);
@@ -1754,6 +1790,601 @@ function LeadReports({ me, team, toast }) {
     <div className="card scroll">${!data ? html`<p className="pad muted">Loading…</p>` : !rows.length ? html`<p className="pad muted">No records yet.</p>` : html`
       <table><thead><tr>${cols.map(c => html`<th key=${c}>${c}</th>`)}</tr></thead><tbody>${rows.slice(0, 200).map((r, i) => html`<tr key=${i}>${cols.map(c => html`<td key=${c} className=${typeof r[c] === 'number' ? 'r' : ''} style=${{ whiteSpace: 'nowrap', fontWeight: r['Paid on'] === 'TOTAL' ? 700 : 400 }}>${r[c] ?? ''}</td>`)}</tr>`)}</tbody></table>
       ${rows.length > 200 && html`<p className="pad small muted">Showing 200 of ${rows.length}. Download Excel for all rows.</p>`}`}</div>`;
+}
+
+/* ---------- Daily report: built automatically from the day's calls, activities and payments ---------- */
+const istTime = ts => new Date(ts).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
+const istHour = ts => +new Date(ts).toLocaleString('en-GB', { hour: '2-digit', hour12: false, timeZone: 'Asia/Kolkata' });
+const WARM_OUT = ['Will register today', 'Interested', 'Parent to decide', 'Says already paid'];
+const countBy = (arr, f) => arr.reduce((m, x) => { const k = f(x); if (k) m[k] = (m[k] || 0) + 1; return m; }, {});
+const topList = (obj, n = 3) => Object.entries(obj).sort((a, b) => b[1] - a[1]).slice(0, n);
+
+// All numbers for one person (or the whole team when uid is null) on one day
+function dayStats(D, uid, day, team) {
+  const mine = x => uid == null || x === uid;
+  const inDay = ts => istDate(ts) === day;
+  const A = D.acts.filter(a => inDay(a.created_at) && mine(a.by_user) && a.by_user);
+  const calls = A.filter(a => a.type === 'Call');
+  const reached = calls.filter(a => CALL_REACHED.includes(a.outcome) || a.outcome === 'Connected');
+  const notReached = calls.filter(a => CALL_MISSED.includes(a.outcome));
+  const lastTemp = {}; A.filter(a => a.temperature).forEach(a => { if (!lastTemp[a.lead_id] || lastTemp[a.lead_id].created_at < a.created_at) lastTemp[a.lead_id] = a; });
+  const noReasons = calls.filter(a => a.reason && (a.outcome === 'Not interested' || a.stage_to === 'Not interested'));
+  const paid = D.paid.filter(l => l.paid_at === day && mine(l.telecaller_id));
+  const added = D.added.filter(l => inDay(l.created_at) && mine(l.telecaller_id));
+  const firstCall = {}; D.acts.filter(a => a.type === 'Call').forEach(a => { if (!firstCall[a.lead_id] || a.created_at < firstCall[a.lead_id]) firstCall[a.lead_id] = a.created_at; });
+  const delays = added.map(l => firstCall[l.id] ? (Date.parse(firstCall[l.id]) - Date.parse(l.created_at)) / 6e4 : null).filter(v => v != null && v >= 0);
+  const pend = (D.pending || []).filter(l => mine(l.telecaller_id));
+  const people = uid == null ? team.filter(t => t.active && t.role === 'telecaller') : team.filter(t => t.id === uid);
+  const times = A.map(a => a.created_at).sort();
+  return {
+    calls: calls.length, leadsCalled: new Set(calls.map(a => a.lead_id)).size, reached: reached.length, notReached: notReached.length,
+    reachedPct: pct(reached.length, calls.length), warm: calls.filter(a => WARM_OUT.includes(a.outcome)).length,
+    notInterested: calls.filter(a => a.outcome === 'Not interested').length,
+    payLinks: A.filter(a => a.type === 'WhatsApp' && /payment link/i.test(a.remarks || '')).length,
+    otherActs: A.filter(a => !['Call', 'Stage change', 'Payment', 'Idea', 'Registered again', 'Note'].includes(a.type)).length,
+    outcomes: countBy(calls, a => a.outcome), reasons: countBy(noReasons, a => a.reason),
+    temps: countBy(Object.values(lastTemp), a => a.temperature),
+    moves: countBy(A.filter(a => a.type === 'Stage change'), a => (a.remarks || '').split('→')[1]?.trim()),
+    paid, paidN: paid.length, revenue: paid.reduce((s, l) => s + (+l.amount || 0), 0), autoPaid: paid.filter(l => /auto/i.test(l.payment_mode || '')).length,
+    added: added.length, firstCall: median(delays),
+    overdue: pend.filter(l => l.next_follow_up < day).length, dueToday: pend.filter(l => l.next_follow_up === day).length,
+    first: times[0], last: times.at(-1), log: A.filter(a => a.type !== 'Stage change').sort((x, y) => x.created_at < y.created_at ? 1 : -1),
+    tCalls: people.reduce((s, t) => s + (t.target_calls ?? 60), 0), tPaid: people.reduce((s, t) => s + (t.target_paid ?? 3), 0),
+    hours: countBy(calls, a => String(istHour(a.created_at)).padStart(2, '0')),
+  };
+}
+
+// The text a telecaller (or the coordinator) sends on WhatsApp — written for them
+function reportText(who, day, s, isToday, teamRows) {
+  const L = [`*Young CEO daily report — ${who}*`, `${weekday(day)}, ${fDate(day)}`, ''];
+  L.push(`📞 Calls: ${s.calls}${s.tCalls ? ` / ${s.tCalls} target` : ''} (${s.leadsCalled} leads) · reached ${s.reached} (${s.reachedPct}%)`);
+  L.push(`✅ Registrations: ${s.paidN}${s.tPaid ? ` / ${s.tPaid} target` : ''}${s.revenue ? ` · ₹${s.revenue.toLocaleString('en-IN')}` : ''}${s.autoPaid ? ` (${s.autoPaid} confirmed on Razorpay)` : ''}`);
+  const w = WARM_OUT.filter(o => s.outcomes[o]).map(o => `${o.toLowerCase()} ${s.outcomes[o]}`).join(', ');
+  L.push(`👍 Interested: ${s.warm}${w ? ` (${w})` : ''}`);
+  if (s.payLinks) L.push(`💳 Payment links sent: ${s.payLinks}`);
+  if (s.temps.Hot || s.temps.Warm || s.temps.Cold) L.push(`🔥 Hot ${s.temps.Hot || 0} · Warm ${s.temps.Warm || 0} · Cold ${s.temps.Cold || 0}`);
+  const r = topList(s.reasons).map(([k, v]) => `${k} ${v}`).join(', ');
+  L.push(`❌ Not interested: ${s.notInterested}${r ? ` (${r})` : ''}`);
+  const nr = CALL_MISSED.filter(o => s.outcomes[o]).map(o => `${o.toLowerCase()} ${s.outcomes[o]}`).join(', ');
+  L.push(`📵 Not reached: ${s.notReached}${nr ? ` (${nr})` : ''}`);
+  if (s.added) L.push(`🆕 New leads: ${s.added}${s.firstCall != null ? ` · first call in ${mins(s.firstCall)} (median)` : ''}`);
+  if (isToday) L.push(`⏰ Still to follow up: ${s.overdue + s.dueToday}${s.overdue ? ` (${s.overdue} overdue)` : ''}`);
+  if (s.first) L.push(`🕘 Active ${istTime(s.first)} – ${istTime(s.last)}`);
+  if (teamRows?.length) { L.push('', '*By telecaller*'); teamRows.forEach(t => L.push(`• ${t.name}: ${t.s.calls} calls, ${t.s.reached} reached, ${t.s.paidN} registered${t.s.revenue ? ` (₹${t.s.revenue.toLocaleString('en-IN')})` : ''}`)); }
+  return L.join('\n');
+}
+
+function DailyReport({ me, team, toast, openLead, go, refreshKey }) {
+  const isMgr = me.role !== 'telecaller';
+  const [day, setDay] = useState(todayStr()); const [who, setWho] = useState(isMgr ? '' : me.id); const [ltype, setLtype] = useState('');
+  const [D, setD] = useState(null); const [showLog, setShowLog] = useState(false);
+  const today = todayStr(), isToday = day === today, prev = addDays(day, -1);
+  useEffect(() => {
+    let alive = true; setD(null);
+    const s = prev + 'T00:00:00+05:30', e = addDays(day, 1) + 'T00:00:00+05:30';
+    Promise.all([
+      fetchAll(() => db.from('lead_activities').select('*, leads(name,code,lead_type,stage)').gte('created_at', s).lt('created_at', e)),
+      fetchAll(() => db.from('leads').select('id,code,name,telecaller_id,amount,payment_mode,lead_type,paid_at').gte('paid_at', prev).lte('paid_at', day)),
+      fetchAll(() => db.from('leads').select('id,telecaller_id,lead_type,created_at').gte('created_at', s).lt('created_at', e)),
+      isToday ? fetchAll(() => db.from('leads').select('id,telecaller_id,lead_type,next_follow_up,stage').lte('next_follow_up', today)
+        .not('stage', 'in', '("Not interested","Wrong number","Paid","Idea submitted","Shortlisted")')) : Promise.resolve([]),
+    ]).then(([acts, paid, added, pending]) => alive && setD({ acts, paid, added, pending })).catch(e => toast(nice(e)));
+    return () => { alive = false; };
+  }, [day, refreshKey]);
+
+  const nameOf = id => id ? team.find(t => t.id === id)?.name || 'Former member' : 'No telecaller';
+  const shift = n => { const d = addDays(day, n); if (d <= today) setDay(d); };
+  const head = html`<div className="head"><div><h1>Daily report</h1>
+      <p>${isMgr ? (who ? `${nameOf(who)} · ` : 'All telecallers · ') : 'Your day · '}created automatically from calls, activities and payments</p></div></div>
+    <div className="card pad row" style=${{ gap: 8, marginBottom: 16 }}>
+      <button className="btn sm" onClick=${() => shift(-1)} aria-label="Previous day">‹</button>
+      <input className="input" type="date" value=${day} max=${today} onInput=${e => e.target.value && setDay(e.target.value)} aria-label="Day" style=${{ width: 'auto' }}/>
+      <button className="btn sm" onClick=${() => shift(1)} disabled=${isToday} aria-label="Next day">›</button>
+      ${!isToday && html`<button className="btn sm" onClick=${() => setDay(today)}>Today</button>`}
+      <${Select} value=${ltype} onChange=${setLtype} options=${LEAD_TYPES} blank="All lead types" aria-label="Lead type" style=${{ width: 'auto' }}/>
+      ${isMgr && html`<${Select} value=${who} onChange=${setWho} options=${[...callers(team), ...team.filter(t => t.active && D?.acts.some(a => a.by_user === t.id && a.type === 'Call') && !callers(team).some(c => c.id === t.id))].map(t => ({ value: t.id, label: t.name }))} blank="All telecallers" aria-label="Telecaller" style=${{ width: 'auto' }}/>`}
+    </div>`;
+  if (!D) return html`${head}<p className="muted">Building the report…</p>`;
+
+  // lead-type filter applies to every number
+  const keep = t => !ltype || t === ltype;
+  const F = { acts: D.acts.filter(a => keep(a.leads?.lead_type)), paid: D.paid.filter(l => keep(l.lead_type)), added: D.added.filter(l => keep(l.lead_type)), pending: D.pending.filter(l => keep(l.lead_type)) };
+  const uid = who || null;
+  const s = dayStats(F, uid, day, team), p = dayStats(F, uid, prev, team);
+  const rows = isMgr && !uid ? [...new Set([...team.filter(t => t.active && t.role === 'telecaller').map(t => t.id), ...F.acts.filter(a => a.type === 'Call' && istDate(a.created_at) === day).map(a => a.by_user)])]
+    .filter(Boolean).map(id => ({ id, name: nameOf(id), s: dayStats(F, id, day, team) })).sort((a, b) => b.s.paidN - a.s.paidN || b.s.calls - a.s.calls) : null;
+  const label = uid ? nameOf(uid) : 'Team';
+  const text = reportText(uid ? nameOf(uid) : 'All telecallers', day, s, isToday, rows);
+  const copy = async () => { try { await navigator.clipboard.writeText(text); toast('Report copied — paste it in WhatsApp'); } catch { toast('Copy not allowed here — use Share on WhatsApp'); } };
+  const share = () => window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank');
+  const xls = () => exportExcel(`Daily report ${label} ${day}`, {
+    Summary: (rows || [{ name: label, s }]).map(r => ({ Telecaller: r.name, Calls: r.s.calls, 'Calls target': r.s.tCalls, 'Leads called': r.s.leadsCalled, Reached: r.s.reached, 'Reached %': r.s.reachedPct,
+      Interested: r.s.warm, 'Payment links': r.s.payLinks, Registrations: r.s.paidN, 'Registrations target': r.s.tPaid, 'Revenue (₹)': r.s.revenue, 'Not interested': r.s.notInterested,
+      'Not reached': r.s.notReached, 'New leads': r.s.added, 'Median first call (min)': r.s.firstCall == null ? '' : Math.round(r.s.firstCall), 'First activity': r.s.first ? istTime(r.s.first) : '', 'Last activity': r.s.last ? istTime(r.s.last) : '' })),
+    'Activity log': s.log.map(a => ({ Time: istTime(a.created_at), Telecaller: nameOf(a.by_user), Lead: a.leads?.name || '', Code: a.leads?.code || '', Activity: a.type, Result: a.outcome || '', 'How likely': a.temperature || '', 'Spoke to': a.spoke_to || '', Reason: a.reason || '', Remarks: a.remarks || '' })),
+    Registrations: s.paid.map(l => ({ Lead: l.name, Code: l.code, Telecaller: nameOf(l.telecaller_id), Type: l.lead_type, 'Amount (₹)': +l.amount || 0, How: /auto/i.test(l.payment_mode || '') ? 'Razorpay (automatic)' : (l.payment_mode || 'Marked by telecaller') })),
+  });
+
+  // one plain sentence that says how the day went
+  const topNo = topList(s.reasons, 1)[0];
+  const story = !s.calls && !s.paidN ? `No calls logged${isToday ? ' yet today' : ' on this day'}.` :
+    `${uid ? nameOf(uid) : 'The team'} made ${s.calls} call${s.calls === 1 ? '' : 's'} to ${s.leadsCalled} lead${s.leadsCalled === 1 ? '' : 's'} and reached ${s.reached} (${s.reachedPct}%). ` +
+    `${s.paidN} registered${s.revenue ? ` (₹${s.revenue.toLocaleString('en-IN')})` : ''}, ${s.warm} showed interest and ${s.notInterested} said no${topNo ? ` — mostly “${topNo[0]}”` : ''}.` +
+    (isToday && (s.overdue + s.dueToday) ? ` ${s.overdue + s.dueToday} follow-up${s.overdue + s.dueToday === 1 ? ' is' : 's are'} still due${s.overdue ? `, ${s.overdue} overdue` : ''}.` : '');
+  const meter = (n, t) => t ? html`<div className="meter"><i style=${{ width: Math.min(100, n / t * 100) + '%', background: n >= t ? 'var(--ok)' : 'var(--brand)' }}/></div>` : '';
+  const hrs = Object.keys({ ...s.hours, ...p.hours }).map(Number); const h0 = Math.min(9, ...hrs), h1 = Math.max(18, ...hrs);
+  const hourly = Array.from({ length: h1 - h0 + 1 }, (_, i) => { const h = h0 + i, k = String(h).padStart(2, '0'), lab = `${h % 12 || 12}${h < 12 ? 'am' : 'pm'}`;
+    return { key: k, label: lab, full: `${lab}–${(h + 1) % 12 || 12}${h + 1 < 12 || h + 1 === 24 ? 'am' : 'pm'}`, calls: s.hours[k] || 0, prev: p.hours[k] || 0 }; });
+  const resRows = [...CALL_REACHED.map(o => ({ label: o, value: s.outcomes[o] || 0, color: o === 'Not interested' ? 'var(--s2)' : 'var(--s1)' })),
+    ...CALL_MISSED.map(o => ({ label: o, value: s.outcomes[o] || 0, color: 'var(--line)' }))].filter(r => r.value);
+  const card = (title, body, sub) => html`<div className="card pad"><h2>${title}</h2>${sub && html`<p className="small soft" style=${{ margin: '2px 0 0' }}>${sub}</p>`}<div style=${{ marginTop: 12 }}>${body}</div></div>`;
+
+  return html`${head}
+    <div className="card pad" style=${{ marginBottom: 16 }}>
+      <div className="row" style=${{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
+        <p style=${{ margin: 0, fontSize: 15, lineHeight: 1.55, maxWidth: 760 }}>${story}</p>
+        <div className="row"><button className="btn sm primary" onClick=${share}>Share on WhatsApp</button><button className="btn sm" onClick=${copy}>Copy text</button><button className="btn sm" onClick=${xls}>Excel</button></div>
+      </div>
+    </div>
+    <div className="stats kpis">
+      <div className="stat" style=${{ cursor: 'default' }}><div className="num">${s.calls}${s.tCalls ? html`<span className="muted" style=${{ fontSize: 15, fontWeight: 500 }}> / ${s.tCalls}</span>` : ''}</div><p>Calls · ${s.leadsCalled} leads</p>${meter(s.calls, s.tCalls)}</div>
+      <${Kpi} label="Reached" value=${s.reachedPct} prev=${p.calls ? p.reachedPct : null} fmt=${v => v + '%'} hint="Share of calls where they picked up"/>
+      <${Kpi} label="Showed interest" value=${s.warm} prev=${p.warm}/>
+      <div className="stat" style=${{ cursor: 'default' }}><div className="num" style=${{ color: s.paidN ? 'var(--ok)' : undefined }}>${s.paidN}${s.tPaid ? html`<span className="muted" style=${{ fontSize: 15, fontWeight: 500 }}> / ${s.tPaid}</span>` : ''}</div><p>Registered${s.revenue ? ' · ' + inr(s.revenue) : ''}</p>${meter(s.paidN, s.tPaid)}</div>
+      <${Kpi} label="Payment links sent" value=${s.payLinks} prev=${p.payLinks}/>
+      <${Kpi} label="Not interested" value=${s.notInterested} prev=${p.notInterested} good="down"/>
+      <${Kpi} label="Median first call (new leads)" value=${s.firstCall ?? '—'} prev=${p.firstCall} fmt=${v => typeof v === 'number' ? mins(v) : v} good="down"/>
+      ${isToday ? html`<button className=${'stat' + (s.overdue ? ' alert' : '')} onClick=${() => go('leads', { follow: 'due', sort: 'next' })}><div className="num">${s.overdue + s.dueToday}</div><p>Follow-ups still due${s.overdue ? ` · ${s.overdue} overdue` : ''}</p></button>`
+        : html`<div className="stat" style=${{ cursor: 'default' }}><div className="num">${s.first ? istTime(s.first) : '—'}</div><p>${s.last ? 'Active until ' + istTime(s.last) : 'First activity'}</p></div>`}
+    </div>
+
+    ${rows && html`<div className="card scroll" style=${{ marginBottom: 16 }}><div className="item"><h2 className="grow">By telecaller</h2><span className="small muted">click a name for their full report</span></div>
+      <table><thead><tr><th>Telecaller</th><th className="r">Calls</th><th className="r">Reached</th><th className="r">Interested</th><th className="r">Pay links</th><th className="r">Registered</th><th className="r">₹</th><th className="r">No</th><th className="r">First call</th><th>Active</th>${isToday ? html`<th className="r">Still due</th>` : ''}</tr></thead>
+      <tbody>${rows.map(r => html`<tr key=${r.id} className="click" onClick=${() => setWho(r.id)}>
+        <td><b>${r.name}</b></td>
+        <td className=${'r' + (r.s.tCalls && r.s.calls >= r.s.tCalls ? ' ok' : '')}>${r.s.calls} <span className="muted">/ ${r.s.tCalls}</span></td>
+        <td className="r">${r.s.reached} <span className="muted">${r.s.reachedPct}%</span></td><td className="r">${r.s.warm}</td><td className="r">${r.s.payLinks}</td>
+        <td className=${'r' + (r.s.tPaid && r.s.paidN >= r.s.tPaid ? ' ok' : '')}><b>${r.s.paidN}</b> <span className="muted">/ ${r.s.tPaid}</span></td>
+        <td className="r">${r.s.revenue ? r.s.revenue.toLocaleString('en-IN') : '—'}</td><td className="r">${r.s.notInterested}</td>
+        <td className="r">${mins(r.s.firstCall)}</td><td className="small">${r.s.first ? `${istTime(r.s.first)}–${istTime(r.s.last)}` : html`<span className="bad">no activity</span>`}</td>
+        ${isToday ? html`<td className=${'r' + (r.s.overdue ? ' bad' : '')}>${r.s.overdue + r.s.dueToday}</td>` : ''}</tr>`)}</tbody></table></div>`}
+    ${uid && isMgr && html`<p className="small" style=${{ margin: '-6px 0 14px' }}><button className="btn sm" onClick=${() => setWho('')}>‹ All telecallers</button></p>`}
+
+    <div className="grid g2 g2e">
+      ${card('Call results', resRows.length ? html`<${HBars} rows=${resRows}/>` : html`<p className="muted small">No calls logged.</p>`, `${s.reached} reached · ${s.notReached} not reached`)}
+      ${card('Calls by hour', html`<${TrendChart} days=${hourly} series=${[{ key: 'calls', label: fDate(day), color: 'var(--s1)' }, { key: 'prev', label: 'Day before', color: 'var(--s3)' }]}/>`, 'When the calls happened, compared with the day before')}
+    </div>
+    <div className="grid g2 g2e" style=${{ marginTop: 16 }}>
+      ${card('Why leads said no', Object.keys(s.reasons).length ? html`<${HBars} rows=${topList(s.reasons, 8).map(([label, value]) => ({ label, value, color: 'var(--s2)' }))}/>` : html`<p className="muted small">${s.notInterested ? 'No reason picked — ask telecallers to choose one every time.' : 'Nobody said no.'}</p>`)}
+      ${card('How likely to register', html`<${HBars} rows=${[['Hot', 'var(--s2)'], ['Warm', 'var(--s1)'], ['Cold', 'var(--s3)']].map(([t, c]) => ({ label: t, value: s.temps[t] || 0, color: c }))}/>
+        ${Object.keys(s.moves).length > 0 && html`<p className="small soft" style=${{ marginTop: 12 }}>Stage moves: ${Object.entries(s.moves).map(([k, v]) => `${k} ${v}`).join(' · ')}</p>`}`, 'Leads marked during the day (latest mark per lead)')}
+    </div>
+
+    ${s.paid.length > 0 && html`<div className="card scroll" style=${{ marginTop: 16 }}><div className="item"><h2>Registrations</h2></div>
+      <table><thead><tr><th>Lead</th>${!uid ? html`<th>Telecaller</th>` : ''}<th>Type</th><th className="r">Amount</th><th>Confirmed by</th></tr></thead>
+      <tbody>${s.paid.map(l => html`<tr key=${l.id} className="click" onClick=${() => openLead(l.id)}><td><b>${l.name}</b> <span className="small muted">${l.code}</span></td>${!uid ? html`<td>${nameOf(l.telecaller_id)}</td>` : ''}
+        <td>${typeTag(l.lead_type)}</td><td className="r">${inr(l.amount)}</td><td className="small">${/auto/i.test(l.payment_mode || '') ? html`<span className="ok">✓ Razorpay (automatic)</span>` : (l.payment_mode || 'Telecaller')}</td></tr>`)}</tbody></table></div>`}
+
+    <div className="card" style=${{ marginTop: 16 }}>
+      <div className="item"><h2 className="grow">Activity log</h2><span className="small muted">${s.log.length} entries</span>
+        <button className="btn sm" onClick=${() => setShowLog(!showLog)}>${showLog ? 'Hide' : 'Show'}</button></div>
+      ${showLog && html`<div className="list" style=${{ maxHeight: 520, overflowY: 'auto' }}>${s.log.map(a => html`<div key=${a.id} className="item click small" style=${{ alignItems: 'flex-start' }} onClick=${() => openLead(a.lead_id)}>
+        <span className="muted" style=${{ width: 64, flex: 'none' }}>${istTime(a.created_at)}</span>
+        <div className="grow">${!uid ? html`<b>${nameOf(a.by_user)}</b> · ` : ''}${a.type}${a.outcome ? ' — ' + a.outcome : ''} · <span style=${{ color: 'var(--brand)', fontWeight: 600 }}>${a.leads?.name || 'Lead'}</span> ${tempTag(a.temperature)}
+          ${a.reason ? html`<div className="muted">${a.reason}</div>` : ''}${a.remarks ? html`<div className="soft">“${a.remarks}”</div>` : ''}</div></div>`)}
+        ${!s.log.length && html`<p className="pad small muted">Nothing logged on this day.</p>`}</div>`}
+    </div>`;
+}
+
+function LeadReports(props) {
+  const [view, setView] = useState(() => { try { return localStorage.getItem('yceo-rview') || 'daily'; } catch { return 'daily'; } });
+  const pick = v => { setView(v); try { localStorage.setItem('yceo-rview', v); } catch {} };
+  return html`<div className="seg" role="tablist" aria-label="Report view" style=${{ marginBottom: 14 }}>
+      <button className=${view === 'daily' ? 'on' : ''} onClick=${() => pick('daily')}>Daily report</button>
+      <button className=${view === 'tables' ? 'on' : ''} onClick=${() => pick('tables')}>Lead tables</button></div>
+    ${view === 'daily' ? html`<${DailyReport} ...${props}/>` : html`<${LeadTables} ...${props}/>`}`;
+}
+
+/* ---------- Reminders & alerts: bell, desktop pop-ups, sound, escalations ---------- */
+const ALERT_KEY = 'yceo-alerted';
+const alertedGet = () => { try { return new Set(JSON.parse(sessionStorage.getItem(ALERT_KEY) || '[]')); } catch { return new Set(); } };
+const alertedAdd = k => { try { const s = alertedGet(); s.add(k); sessionStorage.setItem(ALERT_KEY, JSON.stringify([...s].slice(-500))); } catch {} };
+const soundOn = () => { try { return localStorage.getItem('yceo-sound') !== 'off'; } catch { return true; } };
+function beep() {
+  if (!soundOn()) return;
+  try { const A = window.AudioContext || window.webkitAudioContext; if (!A) return; const c = new A();
+    [[880, 0], [1175, 0.16]].forEach(([f, t]) => { const o = c.createOscillator(), g = c.createGain(); o.frequency.value = f; o.type = 'sine';
+      g.gain.setValueAtTime(0.0001, c.currentTime + t); g.gain.exponentialRampToValueAtTime(0.18, c.currentTime + t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, c.currentTime + t + 0.22);
+      o.connect(g); g.connect(c.destination); o.start(c.currentTime + t); o.stop(c.currentTime + t + 0.25); });
+    setTimeout(() => c.close(), 800); } catch {}
+}
+function notify(title, body, onClick) {
+  beep();
+  try { if ('Notification' in window && Notification.permission === 'granted') { const n = new Notification(title, { body, tag: title + body, icon: LOGO_SHIELD });
+    n.onclick = () => { window.focus(); n.close(); onClick?.(); }; return true; } } catch {}
+  return false;
+}
+const hhmm = () => { const m = nowIST(); return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); };
+const OPEN_NOT = '("Not interested","Wrong number","Idea submitted","Shortlisted")';
+
+function Alerts({ me, team, openLead, go, toast, refreshKey }) {
+  const isMgr = ['admin', 'coordinator', 'manager'].includes(me.role), isCaller = ['telecaller', 'coordinator'].includes(me.role);
+  const [mine, setMine] = useState([]); const [esc, setEsc] = useState({ uncalled: [], overdue: {} }); const [open, setOpen] = useState(false);
+  const [perm, setPerm] = useState(() => 'Notification' in window ? Notification.permission : 'unsupported'); const [snd, setSnd] = useState(soundOn());
+  const seen = useRef(null); const escSeen = useRef(null); const [tick, setTick] = useState(0);
+  const today = todayStr();
+
+  // load my due follow-ups (and, for managers, escalations); live updates bump refreshKey
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      if (isCaller) {
+        const { data } = await db.from('leads').select('id,code,name,stage,temperature,next_follow_up,next_action,next_action_time,created_at,no_answer_count')
+          .eq('telecaller_id', me.id).lte('next_follow_up', today).not('stage', 'in', OPEN_NOT).order('next_follow_up').limit(500);
+        if (!alive) return; const rows = data || [];
+        if (seen.current) rows.filter(l => l.stage === 'New' && !seen.current.has(l.id)).forEach(l => {
+          if (alertedGet().has('new:' + l.id)) return; alertedAdd('new:' + l.id);
+          notify('New lead: ' + l.name, 'Call within 5 minutes — ' + (l.next_action || 'First call'), () => openLead(l.id));
+          toast(`New lead: ${l.name} — call within 5 minutes`);
+        });
+        seen.current = new Set([...(seen.current || []), ...rows.map(l => l.id)]);
+        setMine(rows);
+      }
+      if (isMgr) {
+        const cut = new Date(Date.now() - 30 * 60e3).toISOString();
+        const [u, o] = await Promise.all([
+          db.from('leads').select('id,code,name,telecaller_id,created_at').eq('stage', 'New').is('last_contact', null).gte('created_at', today + 'T00:00:00+05:30').lt('created_at', cut).limit(200),
+          fetchAll(() => db.from('leads').select('telecaller_id').lt('next_follow_up', addDays(today, -1)).not('stage', 'in', OPEN_NOT)),
+        ]);
+        if (!alive) return;
+        const uncalled = u.data || [], overdue = countBy(o, l => l.telecaller_id || 'none');
+        if (escSeen.current) { const fresh = uncalled.filter(l => !escSeen.current.has(l.id) && !alertedGet().has('esc:' + l.id));
+          if (fresh.length) { fresh.forEach(l => alertedAdd('esc:' + l.id)); notify(`${fresh.length} new lead${fresh.length === 1 ? '' : 's'} not called in 30 minutes`, fresh.slice(0, 3).map(l => `${l.name} (${team.find(t => t.id === l.telecaller_id)?.name || 'no telecaller'})`).join(', '), () => setOpen(true)); } }
+        escSeen.current = new Set(uncalled.map(l => l.id));
+        setEsc({ uncalled, overdue });
+      }
+    })().catch(() => {});
+    return () => { alive = false; };
+  }, [refreshKey, tick]);
+
+  // every minute: pop up follow-ups whose time has just come; reload every 3 minutes as a safety net
+  useEffect(() => {
+    const iv = setInterval(() => {
+      const now = hhmm();
+      mine.filter(l => l.next_follow_up === todayStr() && l.next_action_time && l.next_action_time.slice(0, 5) <= now).forEach(l => {
+        const k = `due:${l.id}:${l.next_follow_up}:${l.next_action_time}`; if (alertedGet().has(k)) return; alertedAdd(k);
+        notify(`Follow-up now: ${l.name}`, `${l.next_action || 'Follow-up call'} · ${l.next_action_time.slice(0, 5)}`, () => openLead(l.id));
+      });
+      if (new Date().getMinutes() % 3 === 0) setTick(x => x + 1);
+    }, 60e3);
+    return () => clearInterval(iv);
+  }, [mine]);
+  // on first load, don't pop up everything already overdue — just mark it seen
+  useEffect(() => { if (mine.length && !alertedGet().has('init:' + today)) { alertedAdd('init:' + today);
+    const now = hhmm(); mine.forEach(l => l.next_action_time && alertedAdd(`due:${l.id}:${l.next_follow_up}:${l.next_action_time}`)); } }, [mine.length > 0]);
+
+  const now = hhmm();
+  const dueNow = mine.filter(l => l.next_follow_up < today || !l.next_action_time || l.next_action_time.slice(0, 5) <= now).sort(byWhen);
+  const later = mine.filter(l => l.next_follow_up === today && l.next_action_time && l.next_action_time.slice(0, 5) > now).sort(byWhen);
+  const escN = esc.uncalled.length;
+  const count = (isCaller ? dueNow.length : 0) + (isMgr ? escN : 0);
+  const askPerm = async () => { try { const p = await Notification.requestPermission(); setPerm(p); if (p === 'granted') notify('Alerts are on', 'You will see new leads and follow-ups here, even in another tab.'); } catch {} };
+  const toggleSound = () => { const v = !snd; setSnd(v); try { localStorage.setItem('yceo-sound', v ? 'on' : 'off'); } catch {} if (v) beep(); };
+  const nameOf = id => team.find(t => t.id === id)?.name || 'No telecaller';
+  const row = (l, sub) => html`<button key=${l.id} className="item click small" style=${{ width: '100%', border: 0, background: 'none', textAlign: 'left', alignItems: 'flex-start' }} onClick=${() => { setOpen(false); openLead(l.id, dueNow.map(x => x.id)); }}>
+    <div className="grow"><b>${l.name}</b> ${tempTag(l.temperature)}<div className="muted">${sub}</div></div></button>`;
+
+  return html`<div className="bell-wrap">
+    <button className=${'bell' + (count ? ' has' : '')} onClick=${() => setOpen(!open)} aria-label=${`Reminders: ${count}`} aria-expanded=${open}>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true"><path d="M6 8a6 6 0 1 1 12 0c0 7 3 8 3 8H3s3-1 3-8M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+      ${count > 0 && html`<span className="bell-n">${count > 99 ? '99+' : count}</span>`}</button>
+    ${open && html`<div className="bell-pop card" role="dialog" aria-label="Reminders">
+      <div className="item" style=${{ justifyContent: 'space-between' }}><b>Reminders</b><button className="btn sm" onClick=${() => setOpen(false)} aria-label="Close">✕</button></div>
+      ${perm === 'default' && html`<div className="item"><button className="btn sm primary" onClick=${askPerm}>Turn on desktop alerts</button><span className="small muted">so you're told even in another tab</span></div>`}
+      ${perm === 'denied' && html`<div className="item small muted">Desktop alerts are blocked in this browser. Allow notifications for this site in the browser settings.</div>`}
+      <div style=${{ maxHeight: 420, overflowY: 'auto' }}>
+        ${isMgr && html`<div className="item small"><b className=${escN ? 'bad' : 'ok'}>${escN ? `${escN} new lead${escN === 1 ? '' : 's'} not called within 30 minutes` : 'Every new lead was called within 30 minutes ✓'}</b></div>
+          ${esc.uncalled.slice(0, 8).map(l => row(l, `${nameOf(l.telecaller_id)} · arrived ${istTime(l.created_at)}`))}
+          ${Object.keys(esc.overdue).length > 0 && html`<div className="item small" style=${{ display: 'block' }}><b>Overdue by more than a day</b>
+            <div className="muted" style=${{ marginTop: 4 }}>${Object.entries(esc.overdue).sort((a, b) => b[1] - a[1]).map(([id, n]) => `${id === 'none' ? 'No telecaller' : nameOf(id)}: ${n}`).join(' · ')}</div>
+            <button className="btn sm" style=${{ marginTop: 6 }} onClick=${() => { setOpen(false); go('leads', { follow: 'overdue', sort: 'next' }); }}>Open overdue leads to reassign</button></div>`}`}
+        ${isCaller && html`<div className="item small"><b>${dueNow.length ? `${dueNow.length} due now` : 'Nothing due right now ✓'}</b>
+            ${dueNow.length > 0 && html`<button className="btn sm primary" style=${{ marginLeft: 'auto' }} onClick=${() => { setOpen(false); openLead(dueNow[0].id, dueNow.map(x => x.id)); }}>Start calling</button>`}</div>
+          ${dueNow.slice(0, 12).map(l => row(l, `${l.next_action || 'Follow-up'} · ${l.next_follow_up < today ? 'overdue since ' + fDate(l.next_follow_up) : l.next_action_time ? l.next_action_time.slice(0, 5) : 'today'}`))}
+          ${later.length > 0 && html`<div className="item small muted">Later today: ${later.slice(0, 4).map(l => `${l.next_action_time.slice(0, 5)} ${l.name.split(' ')[0]}`).join(' · ')}${later.length > 4 ? ` +${later.length - 4}` : ''}</div>`}`}
+      </div>
+      <div className="item small"><label className="row" style=${{ gap: 6, cursor: 'pointer' }}><input type="checkbox" checked=${snd} onChange=${toggleSound}/> Sound</label>
+        <button className="btn sm" style=${{ marginLeft: 'auto' }} onClick=${() => { setOpen(false); go('leads', { view: 'calendar' }); }}>Calendar</button></div>
+    </div>`}
+  </div>`;
+}
+
+/* ---------- Follow-up calendar: week and day views, drag to reschedule ---------- */
+const mondayOf = d => { const w = new Date(d + 'T00:00:00Z').getUTCDay(); return addDays(d, -((w + 6) % 7)); };
+const hourLabel = h => `${h % 12 || 12} ${h < 12 ? 'am' : 'pm'}`;
+
+function LeadCalendar({ me, team, openLead, toast, refreshKey }) {
+  const isMgr = me.role !== 'telecaller', today = todayStr();
+  const [mode, setMode] = useState(() => { try { return localStorage.getItem('yceo-calmode') || (window.innerWidth < 700 ? 'day' : 'week'); } catch { return 'week'; } });
+  const [anchor, setAnchor] = useState(today); const [who, setWho] = useState(isMgr ? '' : me.id); const [ltype, setLtype] = useState('');
+  const [rows, setRows] = useState(null); const [over, setOver] = useState(null); const [drag, setDrag] = useState(null);
+  const start = mode === 'week' ? mondayOf(anchor) : anchor, end = mode === 'week' ? addDays(start, 6) : anchor;
+  const showOverdue = start <= today && today <= end;
+  const pickMode = v => { setMode(v); try { localStorage.setItem('yceo-calmode', v); } catch {} };
+  useEffect(() => {
+    let alive = true; setRows(null);
+    const q = () => { let x = db.from('leads').select('id,code,name,stage,temperature,lead_type,telecaller_id,next_follow_up,next_action,next_action_time')
+      .not('stage', 'in', OPEN_NOT); if (who) x = x.eq('telecaller_id', who); if (ltype) x = x.eq('lead_type', ltype); return x; };
+    Promise.all([fetchAll(() => q().gte('next_follow_up', start).lte('next_follow_up', end)),
+      showOverdue ? fetchAll(() => q().lt('next_follow_up', today)) : Promise.resolve([])])
+      .then(([r, o]) => { if (alive) { setRows(r); setOver(o); } }).catch(e => toast(nice(e)));
+    return () => { alive = false; };
+  }, [start, end, who, ltype, refreshKey]);
+
+  const move = async (id, day, time) => {
+    if (RO) return; const l = [...(rows || []), ...(over || [])].find(x => x.id === id); if (!l) return;
+    if (day < today) return toast('Pick today or a later day');
+    const patch = { next_follow_up: day }; if (time !== undefined) patch.next_action_time = time;
+    const prevRows = rows, prevOver = over;
+    setRows(rs => [...rs.filter(x => x.id !== id), { ...l, ...patch }].filter(x => x.next_follow_up >= start && x.next_follow_up <= end)); setOver(os => os.filter(x => x.id !== id));
+    const { error } = await db.from('leads').update(patch).eq('id', id);
+    if (error) { setRows(prevRows); setOver(prevOver); toast(nice(error)); } else toast(`${l.name}: moved to ${weekday(day)} ${fDate(day)}${patch.next_action_time ? ', ' + patch.next_action_time.slice(0, 5) : ''}`);
+  };
+  const nameOf = id => team.find(t => t.id === id)?.name || 'No telecaller';
+  const cardEl = l => html`<div key=${l.id} className=${'cal-card' + (l.temperature === 'Hot' ? ' hot' : '')} draggable=${!RO} onDragStart=${e => { setDrag(l.id); e.dataTransfer.setData('text/plain', l.id); e.dataTransfer.effectAllowed = 'move'; }}
+      onDragEnd=${() => setDrag(null)} onClick=${() => openLead(l.id)} role="button" tabIndex="0" onKeyDown=${e => e.key === 'Enter' && openLead(l.id)} title="Click to open · drag to another day to reschedule">
+    <div className="row" style=${{ gap: 4, justifyContent: 'space-between', flexWrap: 'nowrap' }}><b className="trunc">${l.name}</b>${l.next_action_time ? html`<span className="small muted" style=${{ flex: 'none' }}>${l.next_action_time.slice(0, 5)}</span>` : ''}</div>
+    <div className="small trunc soft">${l.next_action || 'Follow-up'}</div>
+    <div className="row" style=${{ gap: 4, marginTop: 3 }}>${tempTag(l.temperature)}<span className="small muted trunc">${l.stage}${isMgr && !who ? ' · ' + nameOf(l.telecaller_id).split(' ')[0] : ''}</span></div>
+  </div>`;
+  const dropProps = (day, time) => day < today || RO ? {} : {
+    onDragOver: e => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; },
+    onDrop: e => { e.preventDefault(); const id = e.dataTransfer.getData('text/plain') || drag; setDrag(null); if (id) move(id, day, time); } };
+  const days = Array.from({ length: mode === 'week' ? 7 : 1 }, (_, i) => addDays(start, i));
+  const byDay = d => d < today ? [] : (rows || []).filter(l => l.next_follow_up === d).sort(byWhen);   // past days live in Overdue
+  const shift = n => setAnchor(addDays(anchor, n * (mode === 'week' ? 7 : 1)));
+  const total = (rows || []).length + (over || []).length;
+
+  return html`
+    <div className="head"><div><h1>Follow-up calendar</h1><p>${isMgr ? (who ? nameOf(who) : 'Everyone') : 'Your'} scheduled calls and follow-ups${RO ? '' : ' · drag a card to another day to reschedule'}</p></div></div>
+    <div className="card pad row" style=${{ gap: 8, marginBottom: 14 }}>
+      <div className="seg" role="tablist" aria-label="Calendar view"><button className=${mode === 'week' ? 'on' : ''} onClick=${() => pickMode('week')}>Week</button><button className=${mode === 'day' ? 'on' : ''} onClick=${() => pickMode('day')}>Day</button></div>
+      <button className="btn sm" onClick=${() => shift(-1)} aria-label="Previous">‹</button>
+      <b className="small">${mode === 'week' ? `${fDate(start)} – ${fDate(end)}` : `${weekday(start)}, ${fDate(start)}`}</b>
+      <button className="btn sm" onClick=${() => shift(1)} aria-label="Next">›</button>
+      ${!(start <= today && today <= end) && html`<button className="btn sm" onClick=${() => setAnchor(today)}>Today</button>`}
+      <span className="grow"/>
+      <${Select} value=${ltype} onChange=${setLtype} options=${LEAD_TYPES} blank="All lead types" aria-label="Lead type" style=${{ width: 'auto' }}/>
+      ${isMgr && html`<${Select} value=${who} onChange=${setWho} options=${callers(team).map(t => ({ value: t.id, label: t.name }))} blank="Everyone" aria-label="Telecaller" style=${{ width: 'auto' }}/>`}
+    </div>
+    ${!rows ? html`<p className="muted">Loading…</p>` : mode === 'week' ? html`
+      <div className="cal-scroll"><div className="cal-grid" style=${{ gridTemplateColumns: `${showOverdue ? 'minmax(128px,1fr) ' : ''}repeat(7, minmax(128px,1fr))` }}>
+        ${showOverdue && html`<div className="cal-col overdue"><div className="cal-head"><b>Overdue</b><span className="bad">${over.length}</span></div>
+          <div className="cal-body">${over.sort(byWhen).slice(0, 40).map(cardEl)}${over.length > 40 ? html`<p className="small muted pad">+${over.length - 40} more — open Leads → Overdue</p>` : ''}${!over.length ? html`<p className="small muted pad">None ✓</p>` : ''}</div></div>`}
+        ${days.map(d => html`<div key=${d} className=${'cal-col' + (d === today ? ' today' : '') + (d < today ? ' past' : '')} ...${dropProps(d)}>
+          <div className="cal-head"><b>${weekday(d)} ${+d.slice(8)}</b><span className="muted">${byDay(d).length || ''}</span></div>
+          <div className="cal-body">${byDay(d).map(cardEl)}${d < today ? html`<p className="small muted pad">Past — open items are under Overdue</p>` : !byDay(d).length ? html`<p className="small muted pad">${drag ? 'Drop here' : '—'}</p>` : ''}</div></div>`)}
+      </div></div>`
+    : html`<div className="card">
+        ${showOverdue && over.length > 0 && html`<div className="cal-hour overdue"><div className="cal-hl bad">Overdue<br/><span className="small">${over.length}</span></div><div className="cal-hb">${over.sort(byWhen).slice(0, 20).map(cardEl)}</div></div>`}
+        ${[['', 'Any time'], ...Array.from({ length: 14 }, (_, i) => [String(8 + i).padStart(2, '0'), hourLabel(8 + i)])].map(([h, lab]) => {
+          const items = byDay(start).filter(l => h === '' ? !l.next_action_time : (l.next_action_time || '').slice(0, 2) === h);
+          return html`<div key=${lab} className="cal-hour" ...${dropProps(start, h === '' ? null : h + ':00')}><div className="cal-hl">${lab}</div><div className="cal-hb">${items.map(cardEl)}</div></div>`; })}
+        ${byDay(start).filter(l => l.next_action_time && (+l.next_action_time.slice(0, 2) < 8 || +l.next_action_time.slice(0, 2) > 21)).length > 0 && html`<div className="cal-hour"><div className="cal-hl">Other</div><div className="cal-hb">${byDay(start).filter(l => l.next_action_time && (+l.next_action_time.slice(0, 2) < 8 || +l.next_action_time.slice(0, 2) > 21)).map(cardEl)}</div></div>`}
+      </div>`}
+    ${rows && !total && html`<p className="muted" style=${{ marginTop: 12 }}>Nothing scheduled ${mode === 'week' ? 'this week' : 'on this day'}.</p>`}`;
+}
+
+/* ---------- WhatsApp templates (own WhatsApp or WATI) ---------- */
+const WA = { templates: [], wati: false, loaded: false };
+async function loadWA() {
+  const [t, e] = await Promise.all([db.from('wa_templates').select('*').eq('active', true).order('sort'), db.rpc('wa_enabled')]);
+  WA.templates = t.error ? [] : (t.data || []); WA.wati = !e.error && !!e.data; WA.loaded = !t.error; return WA;
+}
+const WA_FIELDS = ['name', 'telecaller', 'pay_link', 'idea_link', 'deadline', 'reg_id'];
+const DEADLINE_TXT = '25 December 2026';
+const fillTemplate = (body, l, me) => body
+  .replace(/\{first_name\}/g, (l.name || '').trim().split(' ')[0]).replace(/\{name\}/g, (l.name || '').trim())
+  .replace(/\{me\}/g, me.name.split(' ')[0]).replace(/\{pay_link\}/g, payLinkFor(l)).replace(/\{idea_link\}/g, ideaLinkFor(l))
+  .replace(/\{deadline\}/g, DEADLINE_TXT).replace(/\{reg_id\}/g, l.reg_token || '').replace(/\\n/g, '\n');
+
+function WhatsAppPanel({ l, me, toast, onLogged }) {
+  const [wa, setWa] = useState(WA.loaded ? { ...WA } : null); const [sent, setSent] = useState([]); const [busy, setBusy] = useState('');
+  const loadSent = () => db.from('wa_outbox').select('id,rule,template,status,detail,created_at,sent_at').eq('lead_id', l.id).order('created_at', { ascending: false }).limit(8)
+    .then(({ data }) => setSent(data || []));
+  useEffect(() => { loadWA().then(w => setWa({ ...w })); loadSent(); }, [l.id, l.reg_synced_at, l.stage]);
+  if (!wa) return html`<p className="small muted">Loading templates…</p>`;
+  if (!wa.loaded) return html`<div className="msg warn">Run <b>crm-all-updates.sql</b> in Supabase to turn on WhatsApp templates.</div>`;
+  const list = [...wa.templates].sort((a, b) => (b.stages.includes(l.stage) - a.stages.includes(l.stage)) || a.sort - b.sort);
+  const isPay = t => /payment/i.test(t.name);
+  const own = async t => {
+    window.open(waText(l.whatsapp || l.phone, fillTemplate(t.body, l, me)), '_blank');
+    const row = { lead_id: l.id, type: 'WhatsApp', remarks: `${t.name} (sent from own WhatsApp)`, by_user: me.id };
+    if (isPay(t) && !PAID_STAGES.includes(l.stage)) { const [cd, ct] = laterToday(4); Object.assign(row, { next_follow_up: cd, next_action: 'Check payment', next_action_time: ct });
+      if (l.stage !== 'Payment pending') await db.from('leads').update({ stage: 'Payment pending' }).eq('id', l.id); }
+    await db.from('lead_activities').insert(row); onLogged?.(isPay(t) ? 'Payment link sent — check payment later today' : 'Logged on the timeline');
+  };
+  const wati = async t => { setBusy(t.id);
+    const { error } = await db.rpc('wa_send', { p_lead: l.id, p_template: t.id }); setBusy('');
+    if (error) return toast(nice(error));
+    toast('Sending through WATI…'); setTimeout(loadSent, 2500); setTimeout(loadSent, 8000);
+    if (isPay(t) && !PAID_STAGES.includes(l.stage) && l.stage !== 'Payment pending') await db.from('leads').update({ stage: 'Payment pending' }).eq('id', l.id);
+  };
+  const optout = async v => { const { error } = await db.from('leads').update({ wa_optout: v }).eq('id', l.id); if (error) toast(nice(error)); else onLogged?.(v ? 'Automatic WhatsApp turned off for this lead' : 'Automatic WhatsApp turned on'); };
+  const ST = { sent: ['ok', 'Sent'], failed: ['bad', 'Failed'], queued: ['muted', 'Scheduled'], sending: ['muted', 'Sending…'], skipped: ['muted', 'Not sent'] };
+  return html`<div style=${{ display: 'grid', gap: 10 }}>
+    ${list.map(t => html`<div key=${t.id} className="card pad" style=${{ padding: 12 }}>
+      <div className="row" style=${{ justifyContent: 'space-between' }}><b>${t.name}</b>${t.stages.includes(l.stage) ? html`<span className="badge b-Paid">Suggested</span>` : ''}</div>
+      <p className="small soft" style=${{ whiteSpace: 'pre-wrap', margin: '6px 0 8px', maxHeight: 96, overflow: 'hidden' }}>${fillTemplate(t.body, l, me)}</p>
+      <div className="row" style=${{ gap: 6 }}>
+        <button className="btn sm primary" onClick=${() => own(t)}>Send from my WhatsApp</button>
+        ${wa.wati && t.wati_template && html`<button className="btn sm" disabled=${busy === t.id} onClick=${() => wati(t)}>${busy === t.id ? 'Sending…' : 'Send via WATI'}</button>`}
+      </div></div>`)}
+    <label className="row small" style=${{ gap: 6, cursor: 'pointer' }}><input type="checkbox" checked=${!!l.wa_optout} onChange=${e => optout(e.target.checked)}/> Stop automatic WhatsApp messages to this lead</label>
+    ${sent.length > 0 && html`<div><p className="lbl" style=${{ marginTop: 6 }}>WATI messages</p>${sent.map(o => html`<div key=${o.id} className="small row" style=${{ gap: 6, padding: '3px 0' }}>
+      <span className="muted" style=${{ width: 110 }}>${fDateTime(o.sent_at || o.created_at)}</span><span>${o.rule === 'manual' ? 'By hand' : 'Automatic'} · ${o.template}</span>
+      <b className=${(ST[o.status] || ['muted'])[0]}>${(ST[o.status] || ['', o.status])[1]}</b>${o.status !== 'sent' && o.detail ? html`<span className="muted trunc" style=${{ maxWidth: 260 }} title=${o.detail}>${o.detail}</span>` : ''}</div>`)}</div>`}
+  </div>`;
+}
+
+/* ---------- WhatsApp campaign: unpaid leads → WATI broadcast CSV ---------- */
+const CAMPAIGN_TPL = 'yc_campaign_finish_registration';
+const waPhone = p => { let d = String(p || '').replace(/\D/g, '').replace(/^0+/, ''); if (d.length === 10) d = '91' + d; return d.length >= 11 && d.length <= 15 ? d : ''; };
+function CampaignExport({ onClose, toast }) {
+  const [aud, setAud] = useState('all'); const [ltype, setLtype] = useState(''); const [skipOpt, setSkipOpt] = useState(true);
+  const [rows, setRows] = useState(null); const [deadline, setDeadline] = useState(DEADLINE_TXT);
+  useEffect(() => { let alive = true; setRows(null);
+    fetchAll(() => { let x = db.from('leads').select('id,code,name,phone,whatsapp,stage,lead_type,reg_token,wa_optout').not('stage', 'in', '("Paid","Idea submitted","Shortlisted")');
+      if (aud === 'open') x = x.not('stage', 'in', '("Not interested","Wrong number")'); if (ltype) x = x.eq('lead_type', ltype); return x.order('created_at'); })
+      .then(d => alive && setRows(d)).catch(e => { toast(nice(e)); alive && setRows([]); });
+    return () => { alive = false; }; }, [aud, ltype]);
+  const list = useMemo(() => { if (!rows) return null; const seen = new Set(), out = []; let noPhone = 0, opted = 0, dup = 0;
+    for (const l of rows) { if (skipOpt && l.wa_optout) { opted++; continue; } const ph = waPhone(l.whatsapp) || waPhone(l.phone); if (!ph) { noPhone++; continue; }
+      if (seen.has(ph)) { dup++; continue; } seen.add(ph);
+      out.push({ phone: ph, name: (l.name || '').trim().split(/\s+/)[0] || 'there', pay_link: payLinkFor(l).replace('utm_campaign=telecaller', 'utm_campaign=wati_campaign'), deadline, lead_id: l.code || '' }); }
+    return { out, noPhone, opted, dup }; }, [rows, skipOpt, deadline]);
+  const download = () => { if (!list?.out.length) return;
+    const esc = v => /[",\n]/.test(v) ? '"' + String(v).replace(/"/g, '""') + '"' : v;
+    const cols = ['phone', 'name', 'pay_link', 'deadline', 'lead_id'];
+    const csv = [cols.join(','), ...list.out.map(r => cols.map(c => esc(r[c] ?? '')).join(','))].join('\n');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv' }));
+    a.download = `WATI campaign - unpaid leads ${todayStr()}.csv`; a.click(); toast(`${list.out.length} leads downloaded`); };
+  const ex = list?.out[0]; const body = (WATI_DRAFTS.find(d => d[0] === CAMPAIGN_TPL) || [])[2] || '';
+  const preview = ex ? body.replace('{{name}}', ex.name).replace('{{pay_link}}', ex.pay_link).replace('{{deadline}}', ex.deadline) : '';
+  return html`<${Modal} title="WhatsApp campaign to unpaid leads" sub="Download a list for a WATI broadcast. Each lead gets their own payment link, and payments update the lead automatically." onClose=${onClose}>
+    <div className="form">
+      <div className="form two">
+        <label>Who<select className="input" value=${aud} onChange=${e => setAud(e.target.value)}><option value="all">Every unpaid lead</option><option value="open">Unpaid, skip Not interested / Wrong no.</option></select></label>
+        <label>Lead type<select className="input" value=${ltype} onChange=${e => setLtype(e.target.value)}><option value="">All types</option><option>Young CEO 2.0</option><option>Preliminary Programme</option></select></label>
+      </div>
+      <label>Registration closes (shown in the message)<input className="input" value=${deadline} onInput=${e => setDeadline(e.target.value)}/></label>
+      <label className="small" style=${{ display: 'flex', gap: 6, alignItems: 'flex-start', cursor: 'pointer' }}><input type="checkbox" checked=${skipOpt} onChange=${e => setSkipOpt(e.target.checked)}/> Leave out leads marked "Stop automatic WhatsApp messages"</label>
+      ${!list ? html`<p className="muted">Counting leads…</p>` : html`<div className="msg ${list.out.length ? 'ok' : 'warn'}"><b>${list.out.length}</b> leads will get the message.${list.noPhone ? ` ${list.noPhone} skipped (no valid phone).` : ''}${list.dup ? ` ${list.dup} duplicate numbers sent once.` : ''}${list.opted ? ` ${list.opted} left out (stopped WhatsApp).` : ''}</div>`}
+      ${ex && html`<div><div className="small muted" style=${{ marginBottom: 4, overflowWrap: 'anywhere' }}>Preview for ${ex.name} (WATI template <b>${CAMPAIGN_TPL}</b>)</div><div className="card pad small" style=${{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', background: '#e9f7e4', color: '#1d2b1f', borderColor: '#cfe9c6' }}>${preview}</div></div>`}
+      <ol className="small" style=${{ margin: 0, paddingLeft: 18, lineHeight: 1.6, overflowWrap: 'anywhere' }}>
+        <li>In WATI → Templates, create <b>${CAMPAIGN_TPL}</b> (Marketing) with the text on Connect → WhatsApp automation → template texts. Wait for Meta approval.</li>
+        <li>Download the list below.</li>
+        <li>In WATI → Broadcast → New broadcast, choose the template and upload this CSV. The columns <b>name</b>, <b>pay_link</b> and <b>deadline</b> fill the template.</li>
+      </ol>
+      <div className="row"><button className="btn primary" disabled=${!list?.out.length} onClick=${download}>Download CSV for WATI</button><button className="btn" onClick=${onClose}>Close</button></div>
+    </div></${Modal}>`;
+}
+function TemplatesManager({ onClose, toast }) {
+  const [rows, setRows] = useState(null); const [ed, setEd] = useState(null);
+  const load = () => db.from('wa_templates').select('*').order('sort').then(({ data, error }) => error ? toast(nice(error)) : setRows(data || []));
+  useEffect(() => { load(); }, []);
+  const save = async () => {
+    if (!ed.name.trim() || !ed.body.trim()) return toast('Add a name and the message');
+    const v = { name: ed.name.trim(), body: ed.body, stages: ed.stages, wati_template: ed.wati_template?.trim() || null,
+      wati_params: (ed.wati_params_txt || '').split(',').map(x => x.trim()).filter(Boolean), sort: +ed.sort || 100, active: ed.active !== false };
+    const bad = v.wati_params.filter(p => !WA_FIELDS.includes(p)); if (bad.length) return toast('Unknown WATI field: ' + bad.join(', '));
+    const { error } = ed.id ? await db.from('wa_templates').update(v).eq('id', ed.id) : await db.from('wa_templates').insert(v);
+    if (error) return toast(nice(error)); setEd(null); load(); loadWA(); toast('Template saved');
+  };
+  return html`<${Modal} title="WhatsApp templates" sub="Telecallers see these on every lead. Suggested first for the stages you tick." onClose=${onClose}>
+    ${!ed ? html`${!rows ? html`<p className="muted">Loading…</p>` : html`<div className="card list">${rows.map(t => html`<div key=${t.id} className="item click" onClick=${() => setEd({ ...t, wati_params_txt: t.wati_params.join(', ') })}>
+        <div className="grow"><b>${t.name}</b>${!t.active ? html` <span className="badge">Hidden</span>` : ''}<div className="small muted trunc">${t.stages.join(', ') || 'All stages'}${t.wati_template ? ' · WATI: ' + t.wati_template : ''}</div></div><span className="small muted">Edit ›</span></div>`)}</div>`}
+      <button className="btn primary" style=${{ marginTop: 12 }} onClick=${() => setEd({ name: '', body: '', stages: [], wati_template: '', wati_params_txt: 'name, pay_link', sort: 100, active: true })}>+ New template</button>`
+    : html`<div className="form">
+      <${Field} label="Name *"><input className="input" value=${ed.name} onInput=${e => setEd({ ...ed, name: e.target.value })}/><//>
+      <${Field} label="Message *"><textarea className="input" rows="7" value=${ed.body.replace(/\\n/g, '\n')} onInput=${e => setEd({ ...ed, body: e.target.value })}/>
+        <p className="small muted" style=${{ margin: '4px 0 0' }}>Fill-ins: {first_name} {me} {pay_link} {idea_link} {deadline} {reg_id}. *bold* works in WhatsApp.</p><//>
+      <${Field} label="Suggested for these stages"><div className="pills">${LEAD_STAGES.map(s => html`<button type="button" key=${s} className=${'pill' + (ed.stages.includes(s) ? ' on' : '')}
+        onClick=${() => setEd({ ...ed, stages: ed.stages.includes(s) ? ed.stages.filter(x => x !== s) : [...ed.stages, s] })}>${s}</button>`)}</div><//>
+      <div className="form two">
+        <${Field} label="WATI template name (optional)"><input className="input" value=${ed.wati_template || ''} placeholder="e.g. yc_payment_reminder" onInput=${e => setEd({ ...ed, wati_template: e.target.value })}/><//>
+        <${Field} label="WATI fields, in order"><input className="input" value=${ed.wati_params_txt} placeholder="name, pay_link, deadline" onInput=${e => setEd({ ...ed, wati_params_txt: e.target.value })}/><//>
+      </div>
+      <p className="small muted" style=${{ margin: 0 }}>With a WATI template name, telecallers also get “Send via WATI”. The fields must match the template's {{fields}} in WATI: ${WA_FIELDS.join(', ')}.</p>
+      <div className="form two"><${Field} label="Order"><input className="input" type="number" value=${ed.sort} onInput=${e => setEd({ ...ed, sort: e.target.value })}/><//>
+        <${Field} label="Show to telecallers"><label className="row" style=${{ gap: 6 }}><input type="checkbox" checked=${ed.active !== false} onChange=${e => setEd({ ...ed, active: e.target.checked })}/> Visible</label><//></div>
+      <div className="row"><button className="btn primary" onClick=${save}>Save template</button><button className="btn" onClick=${() => setEd(null)}>Back</button></div>
+    </div>`}
+  <//>`;
+}
+
+/* ---------- WATI connection + automatic WhatsApp rules (Connect page) ---------- */
+const WATI_DRAFTS = [
+  ['yc_crm_welcome', 'Marketing', 'Hi {{name}}, thank you for your interest in Aimer Young CEO 2.0! 🚀\n\nStudents from Grade 9 to final-year UG pitch their business idea and compete for ₹10 Lakh in prizes, with MediaOne TV visibility. Our team will call you shortly.\n\nRegister now (₹299): {{pay_link}}\n— Team AIMER Young CEO'],
+  ['yc_crm_missed_call', 'Utility', 'Hi {{name}}, {{telecaller}} from AIMER Business School tried calling you about Aimer Young CEO 2.0 but couldn\'t reach you.\n\nReply here with a good time to call, or call us back on this number.\n— Team AIMER Young CEO'],
+  ['yc_crm_payment_reminder', 'Marketing', 'Hi {{name}}, you\'re one step away from Aimer Young CEO 2.0! Complete your ₹299 registration here:\n{{pay_link}}\n\nRegistration closes {{deadline}}.\n— Team AIMER Young CEO'],
+  ['yc_crm_last_call', 'Marketing', '{{name}}, last reminder: Aimer Young CEO 2.0 registration closes {{deadline}}. Don\'t miss your chance to pitch on stage and compete for ₹10 Lakh.\n\nRegister here: {{pay_link}}\n— Team AIMER Young CEO'],
+  ['yc_crm_not_reachable', 'Utility', 'Hi {{name}}, we tried to reach you a few times about Aimer Young CEO 2.0. If you\'re still interested, you can register here (₹299):\n{{pay_link}}\n\nOr reply to this message and we\'ll call you.\n— Team AIMER Young CEO'],
+  ['yc_campaign_finish_registration', 'Marketing', 'Hi {{name}} 👋\n\nYour business idea could become your startup dream! 🚀\n\nYou are just one step away from *Aimer Young CEO 2.0*. Complete your registration now and get the chance to:\n\n🏆 Win from ₹10 Lakh in prizes for your startup\n🎤 Pitch your business idea on the big stage\n📺 Get featured on MediaOne TV\n\nYour personal registration link (₹299):\n{{pay_link}}\n\n⏳ Registration closes {{deadline}}. Don\'t let your idea wait!\n— Team AIMER Young CEO'],
+];
+function WatiSettings({ me, toast, refreshKey }) {
+  const [st, setSt] = useState(null); const [rules, setRules] = useState([]); const [box, setBox] = useState([]); const [f, setF] = useState({ endpoint: '', token: '', deadline: '' });
+  const [test, setTest] = useState({ phone: '', template: '' }); const [busy, setBusy] = useState(''); const [drafts, setDrafts] = useState(false); const [onlyFail, setOnlyFail] = useState(false);
+  const load = async () => {
+    const [s, r, b] = await Promise.all([db.rpc('admin_wati_status'), db.from('wa_rules').select('*').order('sort'),
+      db.from('wa_outbox').select('id,lead_id,rule,template,status,detail,phone,created_at,sent_at,leads(name,code)').order('created_at', { ascending: false }).limit(40)]);
+    if (s.error) return setSt({ missing: true });
+    setSt(s.data); setRules(r.data || []); setBox(b.data || []);
+    setF(x => ({ endpoint: x.endpoint || s.data.endpoint || '', token: '', deadline: x.deadline || s.data.deadline || '' }));
+  };
+  useEffect(() => { load(); }, [refreshKey]);
+  const save = async () => { setBusy('save');
+    const { error } = await db.rpc('admin_wati_set', { p_endpoint: f.endpoint.trim(), p_token: f.token.trim() || null, p_deadline: f.deadline.trim() || null }); setBusy('');
+    if (error) return toast(nice(error)); toast('WATI settings saved'); setF({ ...f, token: '' }); load(); loadWA(); };
+  const saveRule = async (r, patch) => { const { error } = await db.from('wa_rules').update(patch).eq('key', r.key); if (error) toast(nice(error)); else { toast('Saved'); load(); } };
+  const sendTest = async () => { if (!test.phone.trim() || !test.template.trim()) return toast('Enter your number and a template name');
+    const rule = rules.find(r => r.template === test.template.trim());
+    const sample = { name: me.name.split(' ')[0], telecaller: me.name.split(' ')[0], pay_link: 'https://aimeryoungceo.com/form/', idea_link: 'https://aimeryoungceo.com/detail-form', deadline: f.deadline || DEADLINE_TXT, reg_id: 'YC2-TEST' };
+    const params = (rule ? rule.params : ['name']).map(p => ({ name: p, value: sample[p] || '' }));
+    setBusy('test'); const { error } = await db.rpc('admin_wati_test', { p_phone: test.phone.trim(), p_template: test.template.trim(), p_params: params }); setBusy('');
+    if (error) return toast(nice(error)); toast('Test sent to WATI — result appears below in a few seconds'); setTimeout(load, 3000); setTimeout(load, 9000); };
+  if (!st) return html`<div className="card pad" style=${{ marginBottom: 16 }}><h2>WhatsApp automation (WATI)</h2><p className="muted small">Loading…</p></div>`;
+  if (st.missing) return html`<div className="card pad" style=${{ marginBottom: 16 }}><h2>WhatsApp automation (WATI)</h2><div className="msg warn">Run <b>crm-all-updates.sql</b> in Supabase first.</div></div>`;
+  const connected = !!st.endpoint && st.has_token;
+  const ok = (v, yes, no) => html`<span className=${v ? 'ok' : 'bad'}>${v ? '✓ ' + yes : '✕ ' + no}</span>`;
+  const delay = m => !m ? 'straight away' : m % 1440 === 0 ? `after ${m / 1440} day${m === 1440 ? '' : 's'}` : `after ${Math.round(m / 60)} h`;
+  const ST = { sent: 'ok', failed: 'bad' };
+  const shown = onlyFail ? box.filter(o => o.status === 'failed') : box;
+  return html`<div className="card pad" style=${{ marginBottom: 16 }}>
+    <h2>WhatsApp automation (WATI)</h2>
+    <p className="small soft" style=${{ margin: '2px 0 0' }}>The CRM sends approved WATI templates to leads automatically (rules below) and lets telecallers send one with a tap. Messages go out only between 8:30 am and 9 pm, never twice for the same step, and stop once the lead pays, registers on the website or says no.</p>
+    <div className="row small" style=${{ gap: 16, marginTop: 12 }}>
+      ${ok(connected, 'WATI connected', 'WATI not connected')} ${ok(st.cron, 'Sends every minute', 'Scheduler off — run crm-all-updates.sql (needs pg_cron)')} ${ok(st.pg_net, 'Web requests on', 'pg_net off')}
+      <span>Today: <b className="ok">${st.sent_today}</b> sent · <b className=${st.failed_today ? 'bad' : ''}>${st.failed_today}</b> failed · ${st.queued} scheduled</span></div>
+    <div className="form two" style=${{ marginTop: 14 }}>
+      <${Field} label="WATI API endpoint"><input className="input" value=${f.endpoint} placeholder="https://live-mt-server.wati.io/123456" onInput=${e => setF({ ...f, endpoint: e.target.value })}/><//>
+      <${Field} label=${st.has_token ? 'Access token (saved — leave empty to keep)' : 'Access token'}><input className="input" type="password" autoComplete="off" value=${f.token} placeholder=${st.has_token ? '••••••••' : 'Paste from WATI → API Docs'} onInput=${e => setF({ ...f, token: e.target.value })}/><//>
+      <${Field} label="Registration closing date (used in messages)"><input className="input" value=${f.deadline} placeholder="25 December 2026" onInput=${e => setF({ ...f, deadline: e.target.value })}/><//>
+      <div style=${{ alignSelf: 'end' }}><button className="btn primary" disabled=${busy === 'save'} onClick=${save}>${busy === 'save' ? 'Saving…' : 'Save'}</button></div>
+    </div>
+    <p className="small muted" style=${{ margin: '4px 0 0' }}>WATI → API Docs shows the endpoint and access token. They are stored in the CRM database and never shown again.</p>
+
+    <h3 style=${{ margin: '18px 0 8px', fontSize: 15 }}>Automatic messages</h3>
+    <div className="card list">${rules.map(r => html`<div key=${r.key} className="item" style=${{ alignItems: 'flex-start', flexWrap: 'wrap', gap: 10 }}>
+      <label className="row" style=${{ gap: 8, cursor: 'pointer', minWidth: 220, flex: '1 1 220px', flexWrap: 'nowrap', alignItems: 'flex-start' }}><input type="checkbox" style=${{ marginTop: 3 }} checked=${r.enabled} onChange=${e => saveRule(r, { enabled: e.target.checked })}/>
+        <span><b>${r.label}</b><span className="small muted" style=${{ display: 'block' }}>${r.description} · ${delay(r.delay_minutes)}</span></span></label>
+      <div className="row" style=${{ gap: 6, flex: '1 1 300px' }}>
+        <input className="input" style=${{ flex: '1 1 140px', padding: '6px 8px' }} defaultValue=${r.template} aria-label=${'WATI template for ' + r.label} onBlur=${e => e.target.value.trim() !== r.template && saveRule(r, { template: e.target.value.trim() })}/>
+        <input className="input" style=${{ flex: '1 1 140px', padding: '6px 8px' }} defaultValue=${r.params.join(', ')} aria-label=${'Fields for ' + r.label} onBlur=${e => { const p = e.target.value.split(',').map(x => x.trim()).filter(Boolean); if (p.join() !== r.params.join()) { const bad = p.filter(x => !WA_FIELDS.includes(x)); bad.length ? toast('Unknown field: ' + bad.join(', ')) : saveRule(r, { params: p }); } }}/>
+      </div></div>`)}</div>
+    <p className="small muted" style=${{ margin: '6px 0 0' }}>Template name and fields must match an <b>approved</b> template in WATI. Fields you can use: ${WA_FIELDS.join(', ')}. ${!connected ? 'Rules switched on now start sending once WATI is connected.' : ''}</p>
+    <button className="btn sm" style=${{ marginTop: 8 }} onClick=${() => setDrafts(!drafts)}>${drafts ? 'Hide' : 'Show'} template texts to submit in WATI</button>
+    ${drafts && html`<div style=${{ display: 'grid', gap: 8, marginTop: 8 }}>${WATI_DRAFTS.map(([n, cat, body]) => html`<div key=${n} className="card pad" style=${{ padding: 12 }}>
+      <div className="row" style=${{ justifyContent: 'space-between' }}><b>${n}</b><span className="small muted">Category: ${cat}</span></div>
+      <p className="small" style=${{ whiteSpace: 'pre-wrap', margin: '6px 0' }}>${body}</p>
+      <button className="btn sm" onClick=${async () => { try { await navigator.clipboard.writeText(body); toast('Copied'); } catch { toast('Select and copy the text'); } }}>Copy text</button></div>`)}
+      <p className="small muted">WATI → Templates → New template → name exactly as above, language English, paste the text. Meta usually approves within a day.</p></div>`}
+
+    <h3 style=${{ margin: '18px 0 8px', fontSize: 15 }}>Send a test</h3>
+    <div className="row" style=${{ gap: 6 }}>
+      <input className="input" style=${{ width: 170 }} type="tel" placeholder="Your WhatsApp number" value=${test.phone} onInput=${e => setTest({ ...test, phone: e.target.value })} aria-label="Test number"/>
+      <input className="input" style=${{ width: 220 }} list="wati-tpls" placeholder="Template name" value=${test.template} onInput=${e => setTest({ ...test, template: e.target.value })} aria-label="Template name"/>
+      <datalist id="wati-tpls">${rules.map(r => html`<option key=${r.key} value=${r.template}/>`)}</datalist>
+      <button className="btn" disabled=${busy === 'test' || !connected} onClick=${sendTest}>${busy === 'test' ? 'Sending…' : 'Send test'}</button></div>
+
+    <div className="row" style=${{ margin: '18px 0 8px', justifyContent: 'space-between' }}><h3 style=${{ margin: 0, fontSize: 15 }}>Recent messages</h3>
+      <label className="row small" style=${{ gap: 6 }}><input type="checkbox" checked=${onlyFail} onChange=${e => setOnlyFail(e.target.checked)}/> Failed only</label></div>
+    ${shown.length ? html`<div className="card scroll"><table><thead><tr><th>When</th><th>Lead</th><th>Message</th><th>Result</th><th>Detail</th></tr></thead><tbody>
+      ${shown.map(o => html`<tr key=${o.id}><td className="small">${fDateTime(o.sent_at || o.created_at)}</td><td>${o.leads?.name || (o.rule === 'test' ? 'Test · ' + (o.phone || '') : '—')}</td>
+        <td className="small">${o.rule === 'manual' ? 'By hand' : o.rule === 'test' ? 'Test' : 'Automatic'} · ${o.template}</td><td><b className=${ST[o.status] || 'muted'}>${o.status}</b></td>
+        <td className="small muted" style=${{ maxWidth: 280, overflowWrap: 'anywhere' }}>${o.status === 'sent' ? '' : o.detail || ''}</td></tr>`)}</tbody></table></div>`
+      : html`<p className="small muted">No messages yet.</p>`}
+  </div>`;
 }
 
 /* ---------- Connect with Facebook (Meta Lead Ads) ---------- */
@@ -2227,6 +2858,7 @@ document.getElementById('yceo-form').addEventListener('submit', async (e) => {
   return html`
     <div className="head"><div><h1>Connect lead sources</h1><p>Bring Meta Lead Ads and website registrations straight into the CRM. Leads are shared with telecallers in turn.</p></div></div>
     <${WebsiteSync} toast=${toast}/>
+    <${WatiSettings} me=${me} toast=${toast}/>
     <${FbSync} toast=${toast}/>
     <details className="card pad" style=${{ marginBottom: 16 }}><summary style=${{ cursor: 'pointer', fontWeight: 600 }}>Advanced: instant capture through the Supabase function (optional)</summary>
       <p className="small soft">Only needed if you want leads to arrive even when nobody has the CRM open. Requires the meta-leads function in Supabase.</p>
@@ -2554,7 +3186,7 @@ function App() {
     let t = null, tt = null;
     const refresh = () => { clearTimeout(t); t = setTimeout(() => setRefresh(k => k + 1), 1500); };
     const ch = db.channel('crm-live-' + me.id);
-    ['leads', 'lead_activities', 'schools', 'outreach', 'programmes'].forEach(tb => ch.on('postgres_changes', { event: '*', schema: 'public', table: tb }, refresh));
+    ['leads', 'lead_activities', 'schools', 'outreach', 'programmes', 'wa_outbox'].forEach(tb => ch.on('postgres_changes', { event: '*', schema: 'public', table: tb }, refresh));
     ch.on('postgres_changes', { event: '*', schema: 'public', table: 'team' }, () => { clearTimeout(tt); tt = setTimeout(() => reloadTeam?.(), 800); });
     ch.on('postgres_changes', { event: '*', schema: 'public', table: 'lists' }, () => loadLists().then(refresh));
     ch.subscribe(st => { const v = st === 'SUBSCRIBED' ? 'live' : st === 'CLOSED' ? 'off' : st === 'CHANNEL_ERROR' || st === 'TIMED_OUT' ? 'off' : 'connecting'; liveRef.current = v; setLive(v); });
@@ -2620,6 +3252,7 @@ function App() {
     <header className="top"><div className="in"><${Logo}/>
       ${both && html`<div className="mode-desk"><${ModeSwitch}/></div>`}
       <nav className="tabs">${tabs.map(([k, l]) => html`<button key=${k} className=${'tab' + (cur === k ? ' on' : '')} onClick=${() => go(k)}>${l}</button>`)}</nav>
+      ${canLeads && !RO && html`<${Alerts} me=${me} team=${team} openLead=${openLead} go=${go} toast=${toast} refreshKey=${refreshKey}/>`}
       <div className="who"><span className=${'live ' + live} title=${live === 'live' ? 'Live — changes by the team appear instantly' : live === 'off' ? 'Live updates off — refreshing every 30 seconds. Admin: run update-realtime.sql' : 'Connecting…'}><i/>${live === 'live' ? 'Live' : live === 'off' ? 'Auto' : '…'}</span><b>${me.name}</b>${RO ? html`<span className="small" style=${{ color: 'var(--brand)', fontWeight: 600, marginRight: 8 }}>View only ·</span>` : ''}<button className="small" style=${{ border: 0, background: 'none', color: 'var(--muted)', padding: 0, cursor: 'pointer' }} onClick=${() => db.auth.signOut()}>Sign out</button></div></div></header>
     ${both && html`<div className="mode-mob"><${ModeSwitch}/></div>`}
     <main className="wrap" key=${m + cur + JSON.stringify(params)}>
@@ -2629,7 +3262,7 @@ function App() {
       ${cur === 'reports' && html`<${Reports} ...${P}/>`}
       ${cur === 'ldash' && html`<${LeadDashboard} ...${P} go=${go} reloadTeam=${reloadTeam}/>`}
       ${cur === 'leads' && html`<${Leads} ...${P} params=${params}/>`}
-      ${cur === 'lreports' && html`<${LeadReports} ...${P}/>`}
+      ${cur === 'lreports' && html`<${LeadReports} ...${P} go=${go}/>`}
       ${schemaOld && me.role === 'admin' && html`<div className="msg warn" style=${{ marginBottom: 14 }}><b>Database update needed.</b> Run <b>crm-all-updates.sql</b> in Supabase → SQL Editor (paste the whole file → Run). It is safe to run any time and fixes features that aren’t saving correctly.${schemaOld !== 'none' ? ` Your database is on version ${schemaOld}; this CRM needs ${DB_VERSION}.` : ''}</div>`}
       ${live === 'off' && me.role === 'admin' && html`<div className="msg warn" style=${{ marginBottom: 14 }}>Live updates are off, so screens refresh every 30 seconds instead. Run <b>update-realtime.sql</b> in Supabase → SQL Editor to make them instant.</div>`}
       ${fbNeed && m === 'leads' && cur !== 'connect' && html`<div className="msg warn" style=${{ marginBottom: 14 }}>Facebook lead sync is paused — your Facebook login has expired. <button className="btn sm" style=${{ marginLeft: 8 }} onClick=${() => go('connect')}>Open Connect → Sync now</button></div>`}

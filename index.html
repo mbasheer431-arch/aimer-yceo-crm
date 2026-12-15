@@ -350,7 +350,7 @@ const wa = n => n ? 'https://wa.me/' + n.replace(/\D/g, '').replace(/^0/, '').re
 const tel = n => n ? 'tel:' + n.replace(/\s/g, '') : null;
 const clean = t => (t || '').replace(/[%,()]/g, ' ').trim();
 // The programme that matters for a school: the next active one, else the latest
-const DB_VERSION = '2026-12-04';   // must match crm_version() in crm-all-updates.sql
+const DB_VERSION = '2026-12-15';   // must match crm_version() in crm-all-updates.sql
 let RO = false;
 const FEAT = { tc: true };   // false until update-telecaller-tools.sql has been run — selects fall back to older columns
 const tcCols = cols => FEAT.tc ? cols : cols.split(',').filter(c => !['temperature', 'last_outcome', 'lost_reason', 'last_called_at'].includes(c.trim())).join(',');   // true for the CEO (view-only) role — hides every editing control
@@ -1133,6 +1133,36 @@ const LEAD_STAGES = ['New','Contacted','Interested','Payment pending','Paid','Id
 const PIPELINE = ['New','Contacted','Interested','Payment pending','Paid','Idea submitted','Shortlisted'];
 const NO_FOLLOW = ['Not interested','Wrong number','Idea submitted','Shortlisted'];
 const PAID_STAGES = ['Paid','Idea submitted','Shortlisted'];
+const isNurture = (l, today) => /^Nurture/.test(l.next_action || '') && l.next_follow_up && l.next_follow_up > today;
+const neverCalled = l => l.stage === 'New' && !(+l.no_answer_count) && !l.last_contact;
+// The one calling order used everywhere: fresh leads first (they convert best), then hot, then today's follow-ups,
+// then overdue (most recent first), then older leads nobody has called yet.
+function callOrder(leads, today) {
+  const DAY = 864e5, now = Date.now(), seen = new Set(), take = arr => arr.filter(l => !seen.has(l.id) && seen.add(l.id));
+  const open = leads.filter(l => !NO_FOLLOW.includes(l.stage) && !PAID_STAGES.includes(l.stage) && !isNurture(l, today));
+  const due = l => !l.next_follow_up || l.next_follow_up <= today;
+  const newest = (a, b) => (b.created_at || '').localeCompare(a.created_at || '');
+  const groups = [
+    { key: 'fresh', label: 'New, under 24 h', cls: 'bad', items: take(open.filter(l => neverCalled(l) && now - Date.parse(l.created_at) < DAY).sort(newest)) },
+    { key: 'hot', label: 'Hot & payment pending', cls: 'warn', items: take(open.filter(l => due(l) && (l.temperature === 'Hot' || l.stage === 'Payment pending')).sort(byWhen)) },
+    { key: 'today', label: 'Due today', cls: 'warn', items: take(open.filter(l => l.next_follow_up === today && !neverCalled(l)).sort(byWhen)) },
+    { key: 'overdue', label: 'Overdue', cls: '', items: take(open.filter(l => l.next_follow_up && l.next_follow_up < today && !neverCalled(l)).sort((a, b) => b.next_follow_up.localeCompare(a.next_follow_up) || byWhen(a, b))) },
+    { key: 'older', label: 'Older, never called', cls: '', items: take(open.filter(l => neverCalled(l) && due(l)).sort(newest)) },
+  ];
+  return { groups, ids: groups.flatMap(g => g.items.map(l => l.id)), rank: Object.fromEntries(groups.flatMap((g, gi) => g.items.map((l, i) => [l.id, gi * 1e5 + i]))) };
+}
+// Expected calls by now: the target spread over the working day (9:30 am – 6:30 pm India time)
+const WORK_START = 570, WORK_END = 1110;
+function pace(calls, target) {
+  const m = nowIST(), frac = Math.max(0, Math.min(1, (m - WORK_START) / (WORK_END - WORK_START)));
+  const expected = Math.round((target || 0) * frac);
+  const after2 = m >= 14 * 60, low = !!target && after2 && calls < target * 0.5;
+  const status = !target ? '' : calls >= target ? 'done' : frac === 0 ? 'early' : calls >= expected * 0.8 ? 'on' : 'behind';
+  return { expected, low, status, after2 };
+}
+const paceText = (calls, target) => { const p = pace(calls, target);
+  return p.status === 'done' ? html`<span className="ok">Target reached ✓</span>` : p.status === 'on' ? html`<span className="ok">On pace</span>`
+    : p.status === 'behind' ? html`<span className="bad">Behind pace — aim for about ${p.expected} by now</span>` : ''; };
 const LEAD_TYPES = ['Young CEO 2.0', 'Preliminary Programme'];
 const typeTag = t => html`<span className="badge" style=${t === 'Preliminary Programme'
   ? { background: 'color-mix(in srgb,#7C3AED 12%,transparent)', color: '#7C3AED' } : { background: 'var(--brand-tint)', color: 'var(--brand)' }}>${t === 'Preliminary Programme' ? 'Preliminary' : 'Young CEO 2.0'}</span>`;
@@ -1229,6 +1259,33 @@ function Targets({ team, onClose, toast, reloadTeam }) {
   <//>`;
 }
 
+/* ---------- Backlog clean-up (managers) ---------- */
+function Backlog({ go, toast, bump, refreshKey }) {
+  const [b, setB] = useState(null); const [ask, setAsk] = useState(''); const [busy, setBusy] = useState('');
+  useEffect(() => { db.rpc('lead_backlog').then(({ data, error }) => setB(error ? null : data)); }, [refreshKey]);
+  if (!b || (!b.stale && !b.untouched && !b.nurturing)) return null;
+  const run = async (k, fn, msg) => { setBusy(k); const { data, error } = await db.rpc(fn); setBusy(''); setAsk('');
+    if (error) return toast(nice(error)); toast(msg(data)); bump(); const r = await db.rpc('lead_backlog'); setB(r.data); };
+  const last = b.last?.at ? new Date(b.last.at).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata' }) : null;
+  return html`<div className="card pad" style=${{ marginTop: 16 }}>
+    <div className="row" style=${{ justifyContent: 'space-between' }}><h2>Backlog clean-up</h2><span className="small muted">${b.overdue} overdue · ${b.nurturing} in nurture</span></div>
+    <p className="small soft" style=${{ margin: '4px 0 12px' }}>Old leads that won't pick up should not hide today's fresh leads. Nurtured leads get WhatsApp only, and come back to the calling list on their date — or at once if they register on the website.</p>
+    <div className="grid g2" style=${{ gap: 14 }}>
+      <div className="card pad" style=${{ background: 'var(--paper)' }}>
+        <b>${b.untouched} lead${b.untouched === 1 ? '' : 's'} never called, older than 7 days</b>
+        <p className="small soft" style=${{ margin: '4px 0 10px' }}>Step 1: send them one WhatsApp campaign. Step 2: move them to nurture (back on the list in 14 days).</p>
+        <div className="row" style=${{ gap: 8, flexWrap: 'wrap' }}>
+          <button className="btn sm" disabled=${!b.untouched} onClick=${() => go('leads', { campaign: 'untouched' })}>1. WhatsApp campaign</button>
+          ${ask === 'u' ? html`<button className="btn sm primary" disabled=${busy === 'u'} onClick=${() => run('u', 'nurture_untouched_leads', n => `${n} leads moved to nurture`)}>${busy === 'u' ? 'Moving…' : `Confirm: move ${b.untouched}`}</button><button className="btn sm" onClick=${() => setAsk('')}>Cancel</button>`
+            : html`<button className="btn sm" disabled=${!b.untouched} onClick=${() => setAsk('u')}>2. Move to nurture</button>`}</div></div>
+      <div className="card pad" style=${{ background: 'var(--paper)' }}>
+        <b>${b.stale} lead${b.stale === 1 ? '' : 's'} with 5+ unanswered calls, older than 7 days</b>
+        <p className="small soft" style=${{ margin: '4px 0 10px' }}>Moved automatically every night to <b>Not reachable – nurture</b>, with one last try in 3 weeks.${last ? ` Last run: ${last} (${b.last.stale} moved).` : ''}</p>
+        ${ask === 's' ? html`<div className="row" style=${{ gap: 8 }}><button className="btn sm primary" disabled=${busy === 's'} onClick=${() => run('s', 'nurture_stale_leads', n => `${n} leads moved to nurture`)}>${busy === 's' ? 'Moving…' : `Confirm: move ${b.stale}`}</button><button className="btn sm" onClick=${() => setAsk('')}>Cancel</button></div>`
+          : html`<button className="btn sm" disabled=${!b.stale} onClick=${() => setAsk('s')}>Move them now</button>`}</div>
+    </div></div>`;
+}
+
 /* ---------- Lead dashboard ---------- */
 function LeadDashboard({ me, team, go, openLead, toast, bump, refreshKey, reloadTeam }) {
   const [d, setD] = useState(null); const [targets, setTargets] = useState(false);
@@ -1238,7 +1295,7 @@ function LeadDashboard({ me, team, go, openLead, toast, bump, refreshKey, reload
   const load = async () => {
     const today = todayStr();
     const [leads, acts] = await Promise.all([
-      fetchAll(() => db.from('leads').select(tcCols('id,name,phone,whatsapp,stage,source,campaign,category,school_name,district,telecaller_id,next_follow_up,next_action,next_action_time,created_at,paid_at,amount,idea_at,no_answer_count,lead_type,temperature'))),
+      fetchAll(() => db.from('leads').select(tcCols('id,name,phone,whatsapp,stage,source,campaign,category,school_name,district,telecaller_id,next_follow_up,next_action,next_action_time,last_contact,created_at,paid_at,amount,idea_at,no_answer_count,lead_type,temperature'))),
       fetchAll(() => db.from('lead_activities').select('id,lead_id,type,outcome,remarks,reason,by_user,created_at,leads(name,code)').gte('created_at', today + 'T00:00:00+05:30')),
     ]);
     setD({ leads, acts, today });
@@ -1267,8 +1324,8 @@ function LeadDashboard({ me, team, go, openLead, toast, bump, refreshKey, reload
   const maxStage = Math.max(1, ...byStage.map(x => x.n));
   const people = callers(team).map(t => {
     const mine = leads.filter(l => l.telecaller_id === t.id), p = mine.filter(l => PAID_STAGES.includes(l.stage));
-    return { id: t.id, name: t.name + (t.role === 'coordinator' ? ' (Coordinator)' : ''), leads: mine.length,
-      calls: callsToday.filter(a => a.by_user === t.id).length, fresh: mine.filter(l => l.stage === 'New').length,
+    return { id: t.id, role: t.role, name: t.name + (t.role === 'coordinator' ? ' (Coordinator)' : ''), leads: mine.length,
+      calls: callsToday.filter(a => a.by_user === t.id).length, fresh: mine.filter(l => neverCalled(l) && !isNurture(l, today)).length,
       due: mine.filter(l => !NO_FOLLOW.includes(l.stage) && l.next_follow_up && l.next_follow_up <= today).length,
       paid: p.length, conv: mine.length ? Math.round(p.length / mine.length * 100) : 0,
       tC: t.target_calls ?? 60, tP: t.target_paid ?? 3, pt: mine.filter(l => l.paid_at === today).length };
@@ -1276,7 +1333,7 @@ function LeadDashboard({ me, team, go, openLead, toast, bump, refreshKey, reload
   const sources = Object.entries(leads.reduce((m, l) => { const k = l.source || 'Other'; (m[k] ||= []).push(l); return m; }, {}))
     .map(([k, v]) => ({ k, n: v.length, p: v.filter(l => PAID_STAGES.includes(l.stage)).length })).sort((a, b) => b.n - a.n);
   const share = async () => { const { data, error } = await db.rpc('distribute_unassigned_leads'); if (error) toast(nice(error)); else { toast(`${data} leads shared among telecallers`); bump(); } };
-  const queue = due.map(l => l.id);
+  const order = callOrder(leads, today); const queue = order.ids;
   // My day (telecaller): progress vs target and the order to call in
   const myCallsToday = callsToday.filter(a => a.by_user === me.id);
   const reachedToday = myCallsToday.filter(a => CALL_REACHED.includes(a.outcome) || a.outcome === 'Connected').length;
@@ -1284,22 +1341,20 @@ function LeadDashboard({ me, team, go, openLead, toast, bump, refreshKey, reload
   const paidToday = id => leads.filter(l => l.paid_at === today && l.telecaller_id === id).length;
   const tC = me.target_calls ?? 60, tP = me.target_paid ?? 3;
   const open = l => !NO_FOLLOW.includes(l.stage) && !PAID_STAGES.includes(l.stage);
-  const overdue = due.filter(l => l.next_follow_up < today).sort(byWhen), dueToday = due.filter(l => l.next_follow_up === today).sort(byWhen);
-  const fresh = leads.filter(l => l.stage === 'New' && !(l.next_follow_up && l.next_follow_up <= today));
-  const hot = leads.filter(l => l.temperature === 'Hot' && open(l) && !(l.next_follow_up && l.next_follow_up <= today));
-  const myQueue = [...new Set([...overdue, ...dueToday, ...fresh, ...hot].map(l => l.id))];
+  const myQueue = order.ids;
   const meter = (n, t) => html`<div className="meter"><i style=${{ width: Math.min(100, t ? n / t * 100 : 0) + '%', background: t && n >= t ? 'var(--ok)' : 'var(--brand)' }}/></div>`;
   const myDay = !isMgr && html`<div className="card pad" style=${{ marginBottom: 16 }}>
     <div className="row" style=${{ justifyContent: 'space-between' }}><h2>My day</h2>
       <div className="row"><button className="btn" onClick=${() => go('lreports')}>Today's report</button>${myQueue.length > 0 && html`<button className="btn primary" onClick=${() => openLead(myQueue[0], myQueue)}>${I.phone} Start calling (${myQueue.length})</button>`}</div></div>
     <div className="grid g2" style=${{ marginTop: 12, gap: 18 }}>
       <div><div className="row small" style=${{ justifyContent: 'space-between' }}><span>Calls today</span><b>${myCallsToday.length} / ${tC}</b></div>${meter(myCallsToday.length, tC)}
-        <p className="small soft" style=${{ margin: '6px 0 0' }}>${reachedToday} reached · ${myCallsToday.length - reachedToday} not reached · ${warmToday} interested</p></div>
+        <p className="small soft" style=${{ margin: '6px 0 0' }}>${reachedToday} reached · ${myCallsToday.length - reachedToday} not reached · ${warmToday} interested</p>
+        <p className="small" style=${{ margin: '2px 0 0' }}>${paceText(myCallsToday.length, tC)}</p></div>
       <div><div className="row small" style=${{ justifyContent: 'space-between' }}><span>Registrations today (₹${fee()})</span><b>${paidToday(me.id)} / ${tP}</b></div>${meter(paidToday(me.id), tP)}
         <p className="small soft" style=${{ margin: '6px 0 0' }}>${leads.filter(l => l.stage === 'Payment pending').length} waiting for payment</p></div>
     </div>
     <div className="row small" style=${{ marginTop: 14, gap: 8 }}><span className="muted">Call in this order:</span>
-      ${[[overdue, 'Overdue', 'bad'], [dueToday, 'Due today', 'warn'], [fresh, 'New, not called', ''], [hot, 'Hot leads', '']].map(([arr, label, cls], i) => html`<button key=${label} className="pill" disabled=${!arr.length} onClick=${() => { const ids = arr.map(l => l.id); openLead(ids[0], ids); }}>${i + 1}. ${label} <b className=${cls}>${arr.length}</b></button>`)}</div>
+      ${order.groups.map((g, i) => html`<button key=${g.key} className="pill" disabled=${!g.items.length} onClick=${() => { const ids = g.items.map(l => l.id); openLead(ids[0], ids); }}>${i + 1}. ${g.label} <b className=${g.cls}>${g.items.length}</b></button>`)}</div>
   </div>`;
 
   return html`
@@ -1319,14 +1374,15 @@ function LeadDashboard({ me, team, go, openLead, toast, bump, refreshKey, reload
 
     <div className="grid g2">
       <div className="card"><div className="item"><h2 className="grow">Call now</h2>
-        ${isMgr && due.length > 0 && html`<button className="btn sm primary" onClick=${() => openLead(queue[0], queue)}>Start calling (${due.length})</button>`}</div>
-        <div className="list">${due.slice(0, 12).map(l => html`<div key=${l.id} className="item">
+        ${isMgr && queue.length > 0 && html`<button className="btn sm primary" onClick=${() => openLead(queue[0], queue)}>Start calling (${queue.length})</button>`}</div>
+        <div className="row small" style=${{ gap: 6, padding: '0 16px 8px', flexWrap: 'wrap' }}>${order.groups.map((g, i) => html`<span key=${g.key} className="muted">${i + 1}. ${g.label} <b className=${g.cls}>${g.items.length}</b></span>`)}</div>
+        <div className="list">${order.groups.flatMap(g => g.items).slice(0, 12).map(l => html`<div key=${l.id} className="item">
           <div className="grow click" onClick=${() => openLead(l.id, queue)}><div className="row" style=${{ gap: 6 }}><b className="trunc">${l.name}</b>${badge(l.stage)}${tempTag(l.temperature)}</div>
             <div className="trunc small"><b>${l.next_action || 'Follow-up call'}</b> <span className="muted">· ${[l.lead_type === 'Preliminary Programme' ? 'Preliminary' : '', l.category, l.school_name || l.source].filter(Boolean).join(' · ')}${isMgr ? ' · ' + (team.find(t => t.id === l.telecaller_id)?.name || 'Unassigned') : ''}</span></div></div>
-          <span className=${'small ' + (l.next_follow_up < today ? 'bad' : 'warn')} style=${{ fontWeight: 700, textAlign: 'right' }}>${l.next_follow_up < today ? fShort(l.next_follow_up) : l.next_action_time ? fTime(l.next_action_time) : 'Today'}</span>
+          <span className=${'small ' + (neverCalled(l) && Date.now() - Date.parse(l.created_at) < 864e5 ? 'bad' : l.next_follow_up < today ? 'bad' : 'warn')} style=${{ fontWeight: 700, textAlign: 'right' }}>${neverCalled(l) && Date.now() - Date.parse(l.created_at) < 864e5 ? 'New · ' + istTime(l.created_at) : !l.next_follow_up || l.next_follow_up < today ? fShort(l.next_follow_up || istDate(l.created_at)) : l.next_action_time ? fTime(l.next_action_time) : 'Today'}</span>
           <a className="icon" href=${tel(l.phone)} aria-label="Call">${I.phone}</a>
           <a className="icon ok" href=${wa(l.whatsapp || l.phone)} target="_blank" aria-label="WhatsApp">${I.wa}</a></div>`)}
-        ${!due.length && html`<p className="pad muted small">Nothing due right now. Great work.</p>`}</div></div>
+        ${!queue.length && html`<p className="pad muted small">Nothing due right now. Great work.</p>`}</div></div>
 
       <div className="card pad"><h2 style=${{ marginBottom: 14 }}>Leads by stage</h2><div className="dist">
         ${byStage.filter(x => x.n || PIPELINE.includes(x.s)).map(x => html`<div key=${x.s} className="click" onClick=${() => go('leads', { stage: x.s })}>
@@ -1335,10 +1391,12 @@ function LeadDashboard({ me, team, go, openLead, toast, bump, refreshKey, reload
       </div></div>
     </div>
 
+    ${isMgr && html`<${Backlog} go=${go} toast=${toast} bump=${bump} refreshKey=${refreshKey}/>`}
+    ${isMgr && people.some(o => o.role === 'telecaller' && pace(o.calls, o.tC).low) && html`<div className="msg bad" style=${{ marginTop: 16 }}><b>Below half of today's call target after 2 pm:</b> ${people.filter(o => o.role === 'telecaller' && pace(o.calls, o.tC).low).map(o => `${o.name} ${o.calls} of ${o.tC}`).join(' · ')}</div>`}
     ${isMgr && html`<div className="grid g2" style=${{ marginTop: 16 }}>
       <div className="card scroll"><div className="item"><h2 className="grow">Telecaller performance</h2><button className="btn sm" onClick=${() => go('lreports')}>Daily report</button>${!RO && html` <button className="btn sm" onClick=${() => setTargets(true)}>Daily targets</button>`}</div>
         <table><thead><tr><th>Telecaller</th><th className="r">Leads</th><th className="r">Calls today</th><th className="r">Paid today</th><th className="r">Not called</th><th className="r">Due</th><th className="r">Paid</th><th className="r">Conv.</th></tr></thead>
-        <tbody>${people.map(o => html`<tr key=${o.id}><td><b>${o.name}</b></td><td className="r">${o.leads}</td><td className=${'r' + (o.calls >= o.tC ? ' ok' : '')}>${o.calls} <span className="muted">/ ${o.tC}</span></td><td className=${'r' + (o.pt >= o.tP && o.tP ? ' ok' : '')}>${o.pt} <span className="muted">/ ${o.tP}</span></td><td className=${'r' + (o.fresh ? ' warn' : '')}>${o.fresh}</td><td className=${'r' + (o.due ? ' bad' : '')}>${o.due}</td><td className="r ok"><b>${o.paid}</b></td><td className="r">${o.conv}%</td></tr>`)}
+        <tbody>${people.map(o => html`<tr key=${o.id}><td><b>${o.name}</b></td><td className="r">${o.leads}</td><td className=${'r' + (o.calls >= o.tC ? ' ok' : pace(o.calls, o.tC).low ? ' bad' : '')} title=${'About ' + pace(o.calls, o.tC).expected + ' expected by now'}>${o.calls} <span className="muted">/ ${o.tC}</span>${o.role === 'telecaller' && pace(o.calls, o.tC).low ? html`<div className="small bad">⚠ under half</div>` : pace(o.calls, o.tC).status === 'behind' ? html`<div className="small warn">behind pace</div>` : ''}</td><td className=${'r' + (o.pt >= o.tP && o.tP ? ' ok' : '')}>${o.pt} <span className="muted">/ ${o.tP}</span></td><td className=${'r' + (o.fresh ? ' warn' : '')}>${o.fresh}</td><td className=${'r' + (o.due ? ' bad' : '')}>${o.due}</td><td className="r ok"><b>${o.paid}</b></td><td className="r">${o.conv}%</td></tr>`)}
         ${!people.length && html`<tr><td colSpan="8" className="muted">Add telecallers in the Team tab.</td></tr>`}</tbody></table></div>
       <div className="card"><div className="item"><h2 className="grow">Live team activity</h2><span className="small muted">today · updates instantly</span></div>
         <div className="list" style=${{ maxHeight: 360, overflowY: 'auto' }}>${[...acts].filter(a => a.type !== 'Stage change').sort((x, y) => x.created_at < y.created_at ? 1 : -1).slice(0, 25).map(a => html`<div key=${a.id} className="item click small" style=${{ alignItems: 'flex-start' }} onClick=${() => openLead(a.lead_id)}>
@@ -1372,7 +1430,7 @@ function LeadList({ me, team, params, openLead, editLead, refreshKey, bump, toas
   const [sort, setSort] = useState(params.sort || (isMgr ? 'new' : 'next')); const [tpls, setTpls] = useState(false); const [camp, setCamp] = useState(false);
   const [page, setPage] = useState(0); const [rows, setRows] = useState(null); const [total, setTotal] = useState(0);
   const [sel, setSel] = useState([]); const [bulk, setBulk] = useState(false);
-  useEffect(() => { if (RO) return; if (params.add) editLead(null); if (params.bulk && isMgr) setBulk(true); }, []);
+  useEffect(() => { if (RO) return; if (params.add) editLead(null); if (params.bulk && isMgr) setBulk(true); if (params.campaign && isMgr) setCamp(params.campaign); }, []);
   useEffect(() => {
     let alive = true;
     const t = setTimeout(async () => {
@@ -1406,7 +1464,7 @@ function LeadList({ me, team, params, openLead, editLead, refreshKey, bump, toas
     ${bulk && html`<${LeadBulkUpload} me=${me} team=${team} onClose=${() => setBulk(false)} onDone=${bump}/>`}
     ${lists && html`<${ListsManager} leads onClose=${() => setLists(false)} toast=${toast} onChanged=${() => {}}/>`}
     ${tpls && html`<${TemplatesManager} onClose=${() => setTpls(false)} toast=${toast}/>`}
-    ${camp && html`<${CampaignExport} onClose=${() => setCamp(false)} toast=${toast}/>`}
+    ${camp && html`<${CampaignExport} onClose=${() => setCamp(false)} toast=${toast} initialAud=${typeof camp === 'string' ? camp : 'all'}/>`}
     <div className="card pad" style=${{ display: 'grid', gap: 10, gridTemplateColumns: 'repeat(auto-fit,minmax(160px,1fr))', marginBottom: 14 }}>
       <input className="input" placeholder="Search name, phone, ID, school…" value=${q} onInput=${e => setQ(e.target.value)} aria-label="Search" style=${{ gridColumn: 'span 2' }}/>
       <${Select} value=${ltype} onChange=${setLtype} options=${LEAD_TYPES} blank="All lead types" aria-label="Lead type"/>
@@ -2009,7 +2067,7 @@ const OPEN_NOT = '("Not interested","Wrong number","Idea submitted","Shortlisted
 
 function Alerts({ me, team, openLead, go, toast, refreshKey }) {
   const isMgr = ['admin', 'coordinator', 'manager'].includes(me.role), isCaller = ['telecaller', 'coordinator'].includes(me.role);
-  const [mine, setMine] = useState([]); const [esc, setEsc] = useState({ uncalled: [], overdue: {} }); const [open, setOpen] = useState(false);
+  const [mine, setMine] = useState([]); const [esc, setEsc] = useState({ uncalled: [], overdue: {}, low: [] }); const [open, setOpen] = useState(false);
   const [perm, setPerm] = useState(() => 'Notification' in window ? Notification.permission : 'unsupported'); const [snd, setSnd] = useState(soundOn());
   const seen = useRef(null); const escSeen = useRef(null); const [tick, setTick] = useState(0);
   const today = todayStr();
@@ -2019,7 +2077,7 @@ function Alerts({ me, team, openLead, go, toast, refreshKey }) {
     let alive = true;
     (async () => {
       if (isCaller) {
-        const { data } = await db.from('leads').select('id,code,name,stage,temperature,next_follow_up,next_action,next_action_time,created_at,no_answer_count')
+        const { data } = await db.from('leads').select('id,code,name,stage,temperature,next_follow_up,next_action,next_action_time,created_at,no_answer_count,last_contact')
           .eq('telecaller_id', me.id).lte('next_follow_up', today).not('stage', 'in', OPEN_NOT).order('next_follow_up').limit(500);
         if (!alive) return; const rows = data || [];
         if (seen.current) rows.filter(l => l.stage === 'New' && !seen.current.has(l.id)).forEach(l => {
@@ -2032,16 +2090,20 @@ function Alerts({ me, team, openLead, go, toast, refreshKey }) {
       }
       if (isMgr) {
         const cut = new Date(Date.now() - 30 * 60e3).toISOString();
-        const [u, o] = await Promise.all([
+        const [u, o, c] = await Promise.all([
           db.from('leads').select('id,code,name,telecaller_id,created_at').eq('stage', 'New').is('last_contact', null).gte('created_at', today + 'T00:00:00+05:30').lt('created_at', cut).limit(200),
           fetchAll(() => db.from('leads').select('telecaller_id').lt('next_follow_up', addDays(today, -1)).not('stage', 'in', OPEN_NOT)),
+          fetchAll(() => db.from('lead_activities').select('by_user').eq('type', 'Call').gte('created_at', today + 'T00:00:00+05:30')),
         ]);
         if (!alive) return;
-        const uncalled = u.data || [], overdue = countBy(o, l => l.telecaller_id || 'none');
+        const uncalled = u.data || [], overdue = countBy(o, l => l.telecaller_id || 'none'), calls = countBy(c, a => a.by_user);
+        const low = team.filter(t => t.active && t.role === 'telecaller' && pace(calls[t.id] || 0, t.target_calls ?? 60).low).map(t => ({ id: t.id, name: t.name, n: calls[t.id] || 0, t: t.target_calls ?? 60 }));
+        low.forEach(x => { const k = `pace:${x.id}:${today}`; if (alertedGet().has(k)) return; alertedAdd(k);
+          notify(`${x.name}: ${x.n} of ${x.t} calls`, 'Below half of today\'s call target after 2 pm', () => setOpen(true)); });
         if (escSeen.current) { const fresh = uncalled.filter(l => !escSeen.current.has(l.id) && !alertedGet().has('esc:' + l.id));
           if (fresh.length) { fresh.forEach(l => alertedAdd('esc:' + l.id)); notify(`${fresh.length} new lead${fresh.length === 1 ? '' : 's'} not called in 30 minutes`, fresh.slice(0, 3).map(l => `${l.name} (${team.find(t => t.id === l.telecaller_id)?.name || 'no telecaller'})`).join(', '), () => setOpen(true)); } }
         escSeen.current = new Set(uncalled.map(l => l.id));
-        setEsc({ uncalled, overdue });
+        setEsc({ uncalled, overdue, low });
       }
     })().catch(() => {});
     return () => { alive = false; };
@@ -2064,10 +2126,11 @@ function Alerts({ me, team, openLead, go, toast, refreshKey }) {
     const now = hhmm(); mine.forEach(l => l.next_action_time && alertedAdd(`due:${l.id}:${l.next_follow_up}:${l.next_action_time}`)); } }, [mine.length > 0]);
 
   const now = hhmm();
-  const dueNow = mine.filter(l => l.next_follow_up < today || !l.next_action_time || l.next_action_time.slice(0, 5) <= now).sort(byWhen);
+  const rank = callOrder(mine, today).rank;
+  const dueNow = mine.filter(l => l.next_follow_up < today || !l.next_action_time || l.next_action_time.slice(0, 5) <= now).sort((a, b) => (rank[a.id] ?? 9e9) - (rank[b.id] ?? 9e9) || byWhen(a, b));
   const later = mine.filter(l => l.next_follow_up === today && l.next_action_time && l.next_action_time.slice(0, 5) > now).sort(byWhen);
   const escN = esc.uncalled.length;
-  const count = (isCaller ? dueNow.length : 0) + (isMgr ? escN : 0);
+  const count = (isCaller ? dueNow.length : 0) + (isMgr ? escN + esc.low.length : 0);
   const askPerm = async () => { try { const p = await Notification.requestPermission(); setPerm(p); if (p === 'granted') notify('Alerts are on', 'You will see new leads and follow-ups here, even in another tab.'); } catch {} };
   const toggleSound = () => { const v = !snd; setSnd(v); try { localStorage.setItem('yceo-sound', v ? 'on' : 'off'); } catch {} if (v) beep(); };
   const nameOf = id => team.find(t => t.id === id)?.name || 'No telecaller';
@@ -2083,6 +2146,8 @@ function Alerts({ me, team, openLead, go, toast, refreshKey }) {
       ${perm === 'default' && html`<div className="item"><button className="btn sm primary" onClick=${askPerm}>Turn on desktop alerts</button><span className="small muted">so you're told even in another tab</span></div>`}
       ${perm === 'denied' && html`<div className="item small muted">Desktop alerts are blocked in this browser. Allow notifications for this site in the browser settings.</div>`}
       <div style=${{ maxHeight: 420, overflowY: 'auto' }}>
+        ${isMgr && esc.low.length > 0 && html`<div className="item small" style=${{ display: 'block' }}><b className="bad">Below half of today's call target (after 2 pm)</b>
+          <div style=${{ marginTop: 4 }}>${esc.low.map(x => html`<div key=${x.id}>${x.name}: <b>${x.n}</b> of ${x.t} calls</div>`)}</div></div>`}
         ${isMgr && html`<div className="item small"><b className=${escN ? 'bad' : 'ok'}>${escN ? `${escN} new lead${escN === 1 ? '' : 's'} not called within 30 minutes` : 'Every new lead was called within 30 minutes ✓'}</b></div>
           ${esc.uncalled.slice(0, 8).map(l => row(l, `${nameOf(l.telecaller_id)} · arrived ${istTime(l.created_at)}`))}
           ${Object.keys(esc.overdue).length > 0 && html`<div className="item small" style=${{ display: 'block' }}><b>Overdue by more than a day</b>
@@ -2230,12 +2295,14 @@ function WhatsAppPanel({ l, me, toast, onLogged }) {
 /* ---------- WhatsApp campaign: unpaid leads → WATI broadcast CSV ---------- */
 const CAMPAIGN_TPL = 'yc_campaign_finish_registration';
 const waPhone = p => { let d = String(p || '').replace(/\D/g, '').replace(/^0+/, ''); if (d.length === 10) d = '91' + d; return d.length >= 11 && d.length <= 15 ? d : ''; };
-function CampaignExport({ onClose, toast }) {
-  const [aud, setAud] = useState('all'); const [ltype, setLtype] = useState(''); const [skipOpt, setSkipOpt] = useState(true);
+function CampaignExport({ onClose, toast, initialAud }) {
+  const [aud, setAud] = useState(initialAud || 'all'); const [ltype, setLtype] = useState(''); const [skipOpt, setSkipOpt] = useState(true);
   const [rows, setRows] = useState(null); const [deadline, setDeadline] = useState(DEADLINE_TXT);
   useEffect(() => { let alive = true; setRows(null);
     fetchAll(() => { let x = db.from('leads').select('id,code,name,phone,whatsapp,stage,lead_type,reg_token,wa_optout').not('stage', 'in', '("Paid","Idea submitted","Shortlisted")');
-      if (aud === 'open') x = x.not('stage', 'in', '("Not interested","Wrong number")'); if (ltype) x = x.eq('lead_type', ltype); return x.order('created_at'); })
+      if (aud === 'open') x = x.not('stage', 'in', '("Not interested","Wrong number")');
+      if (aud === 'untouched') x = x.eq('stage', 'New').eq('no_answer_count', 0).is('last_contact', null).lt('created_at', new Date(Date.now() - 7 * 864e5).toISOString()).or('next_action.is.null,next_action.not.like.Nurture*');
+      if (ltype) x = x.eq('lead_type', ltype); return x.order('created_at'); })
       .then(d => alive && setRows(d)).catch(e => { toast(nice(e)); alive && setRows([]); });
     return () => { alive = false; }; }, [aud, ltype]);
   const list = useMemo(() => { if (!rows) return null; const seen = new Set(), out = []; let noPhone = 0, opted = 0, dup = 0;
@@ -2254,7 +2321,7 @@ function CampaignExport({ onClose, toast }) {
   return html`<${Modal} title="WhatsApp campaign to unpaid leads" sub="Download a list for a WATI broadcast. Each lead gets their own payment link, and payments update the lead automatically." onClose=${onClose}>
     <div className="form">
       <div className="form two">
-        <label>Who<select className="input" value=${aud} onChange=${e => setAud(e.target.value)}><option value="all">Every unpaid lead</option><option value="open">Unpaid, skip Not interested / Wrong no.</option></select></label>
+        <label>Who<select className="input" value=${aud} onChange=${e => setAud(e.target.value)}><option value="all">Every unpaid lead</option><option value="open">Unpaid, skip Not interested / Wrong no.</option><option value="untouched">Never called, older than 7 days</option></select></label>
         <label>Lead type<select className="input" value=${ltype} onChange=${e => setLtype(e.target.value)}><option value="">All types</option><option>Young CEO 2.0</option><option>Preliminary Programme</option></select></label>
       </div>
       <label>Registration closes (shown in the message)<input className="input" value=${deadline} onInput=${e => setDeadline(e.target.value)}/></label>
@@ -2405,6 +2472,53 @@ async function metaFn(action, body) {
   if (!r.ok || j.error) throw new Error(j.error || j.msg || j.message || (r.status === 404 ? 'The meta-leads function isn’t deployed in Supabase yet (step 2 of the setup).' : `Request failed (${r.status})`));
   return j;
 }
+/* ---------- Facebook leads collected by the database itself (every 5 minutes, no browser needed) ---------- */
+function FbServer({ toast }) {
+  const [st, setSt] = useState(null); const [tok, setTok] = useState(''); const [busy, setBusy] = useState(''); const [help, setHelp] = useState(false);
+  const load = async () => { const { data, error } = await db.rpc('admin_fb_status'); setSt(error ? { missing: true } : data); };
+  useEffect(() => { load(); const iv = setInterval(load, 20000); return () => clearInterval(iv); }, []);
+  const ago = ts => { if (!ts) return 'never'; const m = (Date.now() - Date.parse(ts)) / 6e4; return m < 1 ? 'just now' : m < 60 ? `${Math.round(m)} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`; };
+  const act = async (k, fn, args, msg) => { setBusy(k); const { error } = await db.rpc(fn, args); setBusy('');
+    if (error) return toast(nice(error)); toast(msg); setTok(''); [1500, 6000, 15000, 40000].forEach(t => setTimeout(load, t)); };
+  const save = () => { if (!tok.trim()) return toast('Paste the token first'); act('save', 'admin_fb_set', { p_token: tok.trim(), p_page_id: null }, 'Saved — checking Facebook now'); };
+  if (!st) return html`<div className="card pad" style=${{ marginBottom: 16 }}><h2>Facebook leads — automatic</h2><p className="muted small">Loading…</p></div>`;
+  if (st.missing) return html`<div className="card pad" style=${{ marginBottom: 16, borderColor: 'var(--warn, #d97706)' }}><h2>Facebook leads — automatic</h2><div className="msg warn">Run the new <b>crm-all-updates.sql</b> in Supabase → SQL Editor to turn this on.</div></div>`;
+  const ok = (v, yes, no) => html`<span className=${v ? 'ok' : 'bad'}>${v ? '✓ ' + yes : '✕ ' + no}</span>`;
+  const stale = st.last_meta_lead_at && Date.now() - Date.parse(st.last_meta_lead_at) > 24 * 3600e3;
+  const working = st.connected && st.last_ok_at && !st.last_error && Date.now() - Date.parse(st.last_ok_at) < 20 * 60e3;
+  const forms = st.forms || [];
+  return html`<div className="card pad" style=${{ marginBottom: 16, borderColor: working ? 'var(--brand)' : 'var(--warn, #d97706)' }}>
+    <h2>Facebook leads — automatic</h2>
+    <p className="small soft" style=${{ margin: '2px 0 0' }}>The CRM database checks your Facebook lead forms every 5 minutes, day and night, even when nobody has the CRM open. Each check looks back 7 days, so anything missed is caught up. Same phone number = not added twice.</p>
+    <div className="row small" style=${{ gap: 16, marginTop: 12, flexWrap: 'wrap' }}>
+      ${ok(st.connected, 'Token saved', 'Not connected yet')} ${ok(st.cron, 'Checks every 5 min', 'Scheduler off (run crm-all-updates.sql)')}
+      <span>Last check: <b>${ago(st.last_poll_at)}</b></span><span>Last new lead: <b>${ago(st.last_added_at)}</b></span>
+      <span>Facebook leads today: <b>${st.meta_today}</b></span></div>
+    ${st.last_error && html`<div className="msg bad" style=${{ marginTop: 10 }}><b>Facebook said:</b> ${st.last_error}
+      ${/expired|session|validat|190|OAuth/i.test(st.last_error) ? html`<div className="small" style=${{ marginTop: 4 }}>The token stopped working. Create a new permanent token (steps below) and paste it here.</div>` : ''}</div>`}
+    ${stale && !working && html`<div className="msg warn" style=${{ marginTop: 10 }}>No Facebook lead has come in since <b>${new Date(st.last_meta_lead_at).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}</b>. Connect below — missed leads from the last 45 days are brought in on the first check.</div>`}
+    <div className="form two" style=${{ marginTop: 14 }}>
+      <${Field} label=${st.connected ? 'Permanent Facebook token (saved — paste a new one to replace)' : 'Permanent Facebook token'}>
+        <input className="input" type="password" autoComplete="off" value=${tok} placeholder=${st.connected ? '••••••••' : 'Paste the System User token'} onInput=${e => setTok(e.target.value)}/><//>
+      <div className="row" style=${{ alignSelf: 'end', gap: 8 }}>
+        <button className="btn primary" disabled=${busy === 'save'} onClick=${save}>${busy === 'save' ? 'Saving…' : 'Save & check'}</button>
+        ${st.connected && html`<button className="btn" disabled=${busy === 'now'} onClick=${() => act('now', 'admin_fb_check_now', {}, 'Checking Facebook now…')}>${busy === 'now' ? 'Checking…' : 'Check now'}</button>`}</div>
+    </div>
+    <p className="small muted" style=${{ margin: '4px 0 0' }}>Page: <b>${st.page_name || st.page_id || 'choose it in “Facebook lead forms” below'}</b>. The token is stored in the CRM database and never shown again.</p>
+    <button className="btn sm ghost" style=${{ marginTop: 8 }} onClick=${() => setHelp(!help)}>${help ? 'Hide' : 'How to get a permanent token (5 minutes, once)'}</button>
+    ${help && html`<ol className="small" style=${{ margin: '8px 0 0', paddingLeft: 18, lineHeight: 1.7 }}>
+      <li>Open <b>business.facebook.com/settings</b> → <b>Users → System users</b> → <b>Add</b>. Name it <i>AIMER CRM</i>, role <b>Admin</b>.</li>
+      <li>Click the new system user → <b>Assign assets</b> → <b>Pages</b> → <b>AIMER Business School</b> → turn on <b>Full control</b> (or at least “Leads”). Save.</li>
+      <li>Still on the system user, click <b>Generate token</b> → app <b>AIMER CRM (${C.META_APP_ID})</b> → expiry <b>Never</b> → tick <b>leads_retrieval, pages_show_list, pages_read_engagement, pages_manage_metadata, pages_manage_ads, business_management</b> → <b>Generate</b>. Copy the token.</li>
+      <li>In Business settings → <b>Integrations → Leads access</b>, make sure the AIMER CRM app / system user is allowed (if Leads access is restricted).</li>
+      <li>Paste the token above → <b>Save & check</b>. Within a minute “Last check” shows <b>just now</b> and missed leads start arriving.</li></ol>`}
+    ${forms.length > 0 && html`<div style=${{ marginTop: 14 }}><div className="small muted" style=${{ marginBottom: 6 }}>Lead forms on the page (Young CEO / Preliminary forms are read; other programmes are skipped):</div>
+      <div className="pills" style=${{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>${forms.map(f => html`<span key=${f.id} className=${'pill ' + (f.type ? 'ok' : '')} title=${f.status} style=${{ fontSize: 12, padding: '3px 8px', borderRadius: 999, border: '1px solid var(--line)', opacity: f.type ? 1 : .55 }}>${f.type ? '✓ ' : '— '}${f.name}${f.type ? ' · ' + (f.type === 'Preliminary Programme' ? 'Prelim' : 'YCEO') : ''}</span>`)}</div></div>`}
+    ${(st.recent || []).length > 0 && html`<details style=${{ marginTop: 12 }}><summary className="small" style=${{ cursor: 'pointer' }}>Latest results (${st.seen} Facebook leads checked so far, ${st.added_total || 0} added)</summary>
+      <div className="card list" style=${{ marginTop: 6 }}>${st.recent.map((r, i) => html`<div key=${i} className="item small" style=${{ justifyContent: 'space-between' }}><span>${r.result}</span><span className="muted">${r.form || ''} · ${ago(r.at)}</span></div>`)}</div></details>`}
+  </div>`;
+}
+
 /* ---------- Facebook leads straight from the browser (no Supabase function needed) ---------- */
 const FBS_KEY = 'yceo-fb-sync';
 // The connection (page + forms + last sync) is kept in Supabase so it shows on every device; this browser keeps a copy.
@@ -2481,7 +2595,8 @@ async function fbSync({ userToken, days, onProgress }) {
     const now = Math.floor(Date.now() / 1000), max = now - 90 * 86400;
     const since = Math.max(max, days ? now - days * 86400 : cfg.last_sync ? Math.floor(Date.parse(cfg.last_sync) / 1000) - 86400 : max);
     const allForms = await fbForms(cfg.page_id, page.access_token);
-    const forms = cfg.forms?.length ? allForms.filter(f => cfg.forms.some(x => x.id === f.id)).map(f => ({ ...f, type: cfg.forms.find(x => x.id === f.id).type })) : allForms;
+    const forms = !cfg.forms?.length ? allForms : allForms.map(f => { const c = cfg.forms.find(x => x.id === f.id);
+      return c ? { ...f, type: c.type } : /prelim/i.test(f.name || '') ? { ...f, type: 'Preliminary Programme' } : /(young[ _-]*ceo|yceo)/i.test(f.name || '') ? { ...f, type: 'Young CEO 2.0' } : null; }).filter(Boolean);
     const have = new Set((await fetchAll(() => db.from('leads').select('phone'))).map(r => String(r.phone || '').replace(/\D/g, '').slice(-10)));
     const out = { created: 0, already: 0, failed: 0, errors: [], forms: [], crm: 0 };
     const filtering = encodeURIComponent(JSON.stringify([{ field: 'time_created', operator: 'GREATER_THAN', value: since }]));
@@ -2549,8 +2664,8 @@ function FbSync({ toast }) {
 
   if (!C.META_APP_ID) return html`<div className="card pad" style=${{ marginBottom: 16 }}><h2>Facebook lead forms</h2><div className="msg warn">Add META_APP_ID at the top of index.html.</div></div>`;
   return html`<div className="card pad" style=${{ marginBottom: 16, borderColor: 'var(--brand)' }}>
-    <div className="row" style=${{ justifyContent: 'space-between' }}><div><h2>Facebook lead forms</h2>
-      <p className="small soft" style=${{ margin: '2px 0 0' }}>Brings Young CEO leads from your Facebook / Instagram lead forms into the CRM. Leads already in the CRM (same phone) are skipped.</p></div></div>
+    <div className="row" style=${{ justifyContent: 'space-between' }}><div><h2>Facebook lead forms — manual sync (backup)</h2>
+      <p className="small soft" style=${{ margin: '2px 0 0' }}>Choose which forms count as Young CEO / Preliminary, and pull leads by hand if ever needed. Leads already in the CRM (same phone) are skipped.</p></div></div>
 
     ${!ready && html`<p className="small muted" style=${{ marginTop: 12 }}>Loading the Facebook connection…</p>`}
     ${ready && !FBX.shared && html`<div className="msg warn" style=${{ marginTop: 12 }}>The Facebook connection is only saved in this browser, so it disappears on other computers. Run <b>update-fb-sync.sql</b> in Supabase → SQL Editor to keep it in the CRM.</div>`}
@@ -2857,12 +2972,10 @@ document.getElementById('yceo-form').addEventListener('submit', async (e) => {
     <button className="btn sm" style=${{ position: 'absolute', top: 6, right: 6 }} onClick=${() => copy(text, label + ' copied')}>Copy</button></div>`;
   return html`
     <div className="head"><div><h1>Connect lead sources</h1><p>Bring Meta Lead Ads and website registrations straight into the CRM. Leads are shared with telecallers in turn.</p></div></div>
+    <${FbServer} toast=${toast}/>
+    <${FbSync} toast=${toast}/>
     <${WebsiteSync} toast=${toast}/>
     <${WatiSettings} me=${me} toast=${toast}/>
-    <${FbSync} toast=${toast}/>
-    <details className="card pad" style=${{ marginBottom: 16 }}><summary style=${{ cursor: 'pointer', fontWeight: 600 }}>Advanced: instant capture through the Supabase function (optional)</summary>
-      <p className="small soft">Only needed if you want leads to arrive even when nobody has the CRM open. Requires the meta-leads function in Supabase.</p>
-      <${MetaConnect} toast=${toast}/></details>
     <div className="card pad" style=${{ marginBottom: 16 }}>
       <h2>Your intake details</h2>
       <p className="small soft">Only needed for the website form or Make / Zapier / n8n — not for "Connect with Facebook" above.</p>
@@ -3198,7 +3311,11 @@ function App() {
   useEffect(() => {
     if (me?.role !== 'admin' || !C.META_APP_ID) return;
     fbsLoad().catch(() => {});
-    const tick = async () => { if (!fbsGet()) return;
+    const tick = async () => {
+      const { data: sv } = await db.rpc('admin_fb_status');       // the database collects leads itself once a permanent token is saved
+      const serverOk = sv?.connected && sv?.last_ok_at && !sv?.last_error && Date.now() - Date.parse(sv.last_ok_at) < 30 * 60e3;
+      if (serverOk) { setFbNeed(false); return; }
+      if (!fbsGet()) { setFbNeed(!!sv); return; }
       try { const t = await fbUserToken(false); if (!t) { setFbNeed(true); return; } setFbNeed(false);
         const r = await fbSync({ userToken: t }); if (r?.created) { toast(`${r.created} new Facebook lead${r.created === 1 ? '' : 's'} added`); bump(); } }
       catch (e) { console.warn('Facebook sync', e); } };
@@ -3265,7 +3382,7 @@ function App() {
       ${cur === 'lreports' && html`<${LeadReports} ...${P} go=${go}/>`}
       ${schemaOld && me.role === 'admin' && html`<div className="msg warn" style=${{ marginBottom: 14 }}><b>Database update needed.</b> Run <b>crm-all-updates.sql</b> in Supabase → SQL Editor (paste the whole file → Run). It is safe to run any time and fixes features that aren’t saving correctly.${schemaOld !== 'none' ? ` Your database is on version ${schemaOld}; this CRM needs ${DB_VERSION}.` : ''}</div>`}
       ${live === 'off' && me.role === 'admin' && html`<div className="msg warn" style=${{ marginBottom: 14 }}>Live updates are off, so screens refresh every 30 seconds instead. Run <b>update-realtime.sql</b> in Supabase → SQL Editor to make them instant.</div>`}
-      ${fbNeed && m === 'leads' && cur !== 'connect' && html`<div className="msg warn" style=${{ marginBottom: 14 }}>Facebook lead sync is paused — your Facebook login has expired. <button className="btn sm" style=${{ marginLeft: 8 }} onClick=${() => go('connect')}>Open Connect → Sync now</button></div>`}
+      ${fbNeed && m === 'leads' && cur !== 'connect' && html`<div className="msg warn" style=${{ marginBottom: 14 }}>Facebook leads are not being collected automatically. <button className="btn sm" style=${{ marginLeft: 8 }} onClick=${() => go('connect')}>Open Connect to fix</button></div>`}
       ${cur === 'insights' && html`<${Insights} me=${me} team=${team} toast=${toast}/>`}
       ${cur === 'connect' && html`<${Connect} toast=${toast}/>`}
       ${cur === 'team' && html`<${Team} me=${me} team=${team} reloadTeam=${reloadTeam} toast=${toast}/>`}

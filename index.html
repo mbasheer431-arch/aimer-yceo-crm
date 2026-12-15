@@ -2386,8 +2386,9 @@ function WatiSettings({ me, toast, refreshKey }) {
     const [s, r, b] = await Promise.all([db.rpc('admin_wati_status'), db.from('wa_rules').select('*').order('sort'),
       db.from('wa_outbox').select('id,lead_id,rule,template,status,detail,phone,created_at,sent_at,leads(name,code)').order('created_at', { ascending: false }).limit(40)]);
     if (s.error) return setSt({ missing: true });
-    setSt(s.data); setRules(r.data || []); setBox(b.data || []);
-    setF(x => ({ endpoint: x.endpoint || s.data.endpoint || '', token: '', deadline: x.deadline || s.data.deadline || '' }));
+    const sd = s.data || {};
+    setSt(sd); setRules(r.data || []); setBox(b.data || []);
+    setF(x => ({ endpoint: x.endpoint || sd.endpoint || '', token: '', deadline: x.deadline || sd.deadline || '' }));
   };
   useEffect(() => { load(); }, [refreshKey]);
   const save = async () => { setBusy('save');
@@ -2475,7 +2476,7 @@ async function metaFn(action, body) {
 /* ---------- Facebook leads collected by the database itself (every 5 minutes, no browser needed) ---------- */
 function FbServer({ toast }) {
   const [st, setSt] = useState(null); const [tok, setTok] = useState(''); const [busy, setBusy] = useState(''); const [help, setHelp] = useState(false);
-  const load = async () => { const { data, error } = await db.rpc('admin_fb_status'); setSt(error ? { missing: true } : data); };
+  const load = async () => { const { data, error } = await db.rpc('admin_fb_status'); setSt(error ? { missing: true } : (data || {})); };
   useEffect(() => { load(); const iv = setInterval(load, 20000); return () => clearInterval(iv); }, []);
   const ago = ts => { if (!ts) return 'never'; const m = (Date.now() - Date.parse(ts)) / 6e4; return m < 1 ? 'just now' : m < 60 ? `${Math.round(m)} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`; };
   const act = async (k, fn, args, msg) => { setBusy(k); const { error } = await db.rpc(fn, args); setBusy('');
@@ -2930,7 +2931,7 @@ function MetaConnect({ toast }) {
 }
 
 /* ---------- Connect Meta Lead Ads / website (admin) ---------- */
-function Connect({ toast }) {
+function Connect({ toast, me }) {
   const [key, setKey] = useState(null); const [show, setShow] = useState(false); const [test, setTest] = useState(null);
   useEffect(() => { db.rpc('admin_get_intake_key').then(({ data, error }) => error ? toast(nice(error)) : setKey(data)); }, []);
   const url = `${C.SUPABASE_URL}/rest/v1/rpc/capture_lead`;
@@ -3384,7 +3385,7 @@ function App() {
       ${live === 'off' && me.role === 'admin' && html`<div className="msg warn" style=${{ marginBottom: 14 }}>Live updates are off, so screens refresh every 30 seconds instead. Run <b>update-realtime.sql</b> in Supabase → SQL Editor to make them instant.</div>`}
       ${fbNeed && m === 'leads' && cur !== 'connect' && html`<div className="msg warn" style=${{ marginBottom: 14 }}>Facebook leads are not being collected automatically. <button className="btn sm" style=${{ marginLeft: 8 }} onClick=${() => go('connect')}>Open Connect to fix</button></div>`}
       ${cur === 'insights' && html`<${Insights} me=${me} team=${team} toast=${toast}/>`}
-      ${cur === 'connect' && html`<${Connect} toast=${toast}/>`}
+      ${cur === 'connect' && html`<${Connect} toast=${toast} me=${me}/>`}
       ${cur === 'team' && html`<${Team} me=${me} team=${team} reloadTeam=${reloadTeam} toast=${toast}/>`}
     </main>
     <nav className="bottom">${tabs.map(([k, l, ic]) => html`<button key=${k} className=${cur === k ? 'on' : ''} onClick=${() => go(k)}>${ic}${l}</button>`)}</nav>

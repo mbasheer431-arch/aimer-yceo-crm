@@ -269,8 +269,14 @@ function ListsManager({ onClose, toast, onChanged, leads }) {
 const OUTCOMES = ['Connected','No response','Interested','Call back later','Confirmed','Not interested'];
 const P_STATUSES = ['Tentative','Confirmed','Rescheduled','Cancelled','Completed'];
 const P_TYPES = ['At AIMER Campus','At school'];
-const CLOSED = ['Programme completed','Not interested'];
+const CLOSED = ['Not interested'];   // completed schools stay open: they get after-programme follow-ups
+const AFTER_STEPS = [['Send thank-you & photos', 1], ['Share certificates', 2], ['Collect student registrations', 3], ['Discuss Entrepreneurship Club', 7], ['Plan next event', 30]];
+const KINDS = ['Young CEO Prelims', 'Young CEO event', 'B2B school visit'];
+const KIND_SHORT = { 'Young CEO Prelims': 'Prelims', 'Young CEO event': 'Event', 'B2B school visit': 'Visit' };
+const kindTag = k => k && k !== 'Young CEO Prelims' ? html`<span className="badge" style=${{ background: k === 'B2B school visit' ? 'color-mix(in srgb,var(--gold, #c99a2e) 22%,transparent)' : 'color-mix(in srgb,var(--brand) 16%,transparent)', marginRight: 4 }}>${KIND_SHORT[k]}</span>` : '';
+const VISIT_OUTCOMES = ['Interested', 'Confirmed', 'Follow-up needed', 'Not interested'];
 const PAGE = 25;
+const outreachTeam = team => team.filter(t => t.active && ['officer', 'coordinator', 'manager', 'admin'].includes(t.role));
 const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 
 const todayStr = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);   // India date
@@ -278,15 +284,22 @@ const addDays = (d, n) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x
 const fDate = d => d ? `${+d.slice(8, 10)} ${MONTHS[+d.slice(5, 7) - 1]} ${d.slice(0, 4)}` : '—';
 const fShort = d => d ? `${+d.slice(8, 10)} ${MONTHS[+d.slice(5, 7) - 1]}` : '—';
 const fTime = t => { if (!t) return ''; let [h, m] = t.split(':').map(Number); const ap = h >= 12 ? 'pm' : 'am'; h = h % 12 || 12; return `${h}:${String(m).padStart(2, '0')} ${ap}`; };
-const SCHOOL_ACTIONS = ['First call','Follow-up call','WhatsApp follow-up','Visit school','Principal meeting','Coordinator meeting','Send proposal','Confirm programme date','Schedule programme','Send programme reminder'];
+const SCHOOL_ACTIONS = ['First call','Follow-up call','WhatsApp follow-up','Visit school','Principal meeting','Coordinator meeting','Send proposal','Confirm programme date','Schedule programme','Send programme reminder','Send thank-you & photos','Share certificates','Collect student registrations','Discuss Entrepreneurship Club','Plan next event'];
 const LEAD_ACTIONS = ['First call','Follow-up call','Evening call','Final try','WhatsApp follow-up','Send payment link','Check payment','Payment follow-up','Send idea form','Check idea submission','Call parent','Call back — registered again'];
 const whenText = (d, t) => !d ? '—' : (d === todayStr() ? 'Today' : d === addDays(todayStr(), 1) ? 'Tomorrow' : d < todayStr() ? fShort(d) + ' (overdue)' : weekday(d) + ' ' + fShort(d)) + (t ? ', ' + fTime(t) : '');
 const byWhen = (a, b) => (a.next_follow_up || '9').localeCompare(b.next_follow_up || '9') || (a.next_action_time || '99').localeCompare(b.next_action_time || '99');
 // a time a few hours from now (India time); after 6 pm it rolls to 10 am tomorrow
 const laterToday = h => { const d = new Date(Date.now() + 5.5 * 3600e3), hr = d.getUTCHours() + h; return hr >= 19 ? [addDays(todayStr(), 1), '10:00'] : [todayStr(), String(hr).padStart(2, '0') + ':00']; };
 // Suggested next step after a school activity: [action, date, time]
-function suggestSchool(outcome, type, status) {
+function suggestSchool(outcome, type, status, cur) {
   const t = todayStr();
+  if (status === 'Programme completed' && outcome !== 'Not interested') {
+    const i = AFTER_STEPS.findIndex(a => a[0] === cur);
+    if (outcome === 'No response' || outcome === 'Call back later') return [cur || AFTER_STEPS[0][0], addDays(t, 1), '11:00'];
+    if (outcome === 'Confirmed') return ['Schedule programme', t, ''];
+    const nx = AFTER_STEPS[i + 1] || ['Plan next event', 30];
+    return [nx[0], addDays(t, i < 0 ? 1 : nx[1]), ''];
+  }
   if (outcome === 'Confirmed') return ['Schedule programme', t, ''];
   if (outcome === 'Not interested') return [null, null, ''];
   if (outcome === 'Interested') return type === 'Principal meeting' || type === 'Coordinator meeting' ? ['Confirm programme date', addDays(t, 2), ''] : type === 'School visit' ? ['Principal meeting', addDays(t, 3), '11:00'] : ['Visit school', addDays(t, 2), '11:00'];
@@ -350,14 +363,14 @@ const wa = n => n ? 'https://wa.me/' + n.replace(/\D/g, '').replace(/^0/, '').re
 const tel = n => n ? 'tel:' + n.replace(/\s/g, '') : null;
 const clean = t => (t || '').replace(/[%,()]/g, ' ').trim();
 // The programme that matters for a school: the next active one, else the latest
-const DB_VERSION = '2026-12-15';   // must match crm_version() in crm-all-updates.sql
+const DB_VERSION = '2026-12-16';   // must match crm_version() in crm-all-updates.sql
 let RO = false;
 const FEAT = { tc: true };   // false until update-telecaller-tools.sql has been run — selects fall back to older columns
 const tcCols = cols => FEAT.tc ? cols : cols.split(',').filter(c => !['temperature', 'last_outcome', 'lost_reason', 'last_called_at'].includes(c.trim())).join(',');   // true for the CEO (view-only) role — hides every editing control
 const ACTIVE_PROG = ['Tentative','Confirmed','Rescheduled'];
 const mainProg = list => { const t = todayStr(), up = list.filter(p => ACTIVE_PROG.includes(p.status) && p.date >= t).sort((a, b) => a.date < b.date ? -1 : 1);
   return up[0] || [...list].sort((a, b) => a.date < b.date ? 1 : -1)[0] || null; };
-const progLine = p => p ? `${fShort(p.date)} · ${p.type === 'At AIMER Campus' ? 'Campus' : 'At school'} · ${p.status === 'Completed' ? (p.actual ?? 0) + ' attended' : p.expected + ' expected'}` : '';
+const progLine = p => p ? (p.kind === 'B2B school visit' ? `${fShort(p.date)} · B2B visit${p.visit_outcome ? ' · ' + p.visit_outcome : ''}` : `${fShort(p.date)} · ${p.kind === 'Young CEO event' ? 'Event · ' : ''}${p.type === 'At AIMER Campus' ? 'Campus' : 'At school'} · ${p.status === 'Completed' ? (p.actual ?? 0) + ' attended' : p.expected + ' expected'}`) : '';
 const followState = d => !d ? '' : d < todayStr() ? 'overdue' : d === todayStr() ? 'today' : '';
 const nice = e => {
   const m = e?.message || String(e);
@@ -454,7 +467,7 @@ function Dashboard({ me, team, go, openSchool, openProgramme, toast }) {
     const today = todayStr();
     const [schools, progs, acts] = await Promise.all([
       fetchAll(() => db.from('schools').select('id,name,city,district,status,officer_id,next_follow_up,next_action,next_action_time,phone,whatsapp,coordinator,principal,students')),
-      fetchAll(() => db.from('programmes').select('id,code,date,start_time,end_time,type,status,expected,actual,officer_id,school_id,venue,schools(name)')),
+      fetchAll(() => db.from('programmes').select('id,code,date,start_time,end_time,type,kind,status,expected,actual,officer_id,school_id,venue,schools(name)')),
       isMgr ? fetchAll(() => db.from('outreach').select('officer_id,type')) : Promise.resolve([]),
     ]);
     setD({ schools, progs, acts, today });
@@ -471,7 +484,7 @@ function Dashboard({ me, team, go, openSchool, openProgramme, toast }) {
   const open = s => !CLOSED.includes(s.status);
   const due = schools.filter(s => open(s) && s.next_follow_up && s.next_follow_up <= today).sort(byWhen);
   const week = progs.filter(p => p.date >= today && p.date <= addDays(today, 7) && p.status !== 'Cancelled' && p.status !== 'Completed').sort((a, b) => (a.date + a.start_time).localeCompare(b.date + b.start_time));
-  const done = progs.filter(p => p.status === 'Completed');
+  const done = progs.filter(p => p.status === 'Completed' && p.kind !== 'B2B school visit');
   const total = schools.length || 1;
   const stats = [
     { n: schools.length, l: 'Schools connected', go: {} },
@@ -494,10 +507,39 @@ function Dashboard({ me, team, go, openSchool, openProgramme, toast }) {
     .map(([k, v]) => ({ k, n: v.length, c: v.filter(confirmed).length, t: v.filter(s => s.status !== 'New').length })).sort((a, b) => b.n - a.n);
   const maxD = Math.max(1, ...districts.map(x => x.n));
 
+  // ---- My day: what this person should do today, in order
+  const myS = d.schools.filter(s => s.officer_id === me.id && open(s));
+  const myActs = d.progs.filter(p => p.officer_id === me.id && p.date === today && !['Cancelled', 'Completed'].includes(p.status)).sort((a, b) => (a.start_time || '').localeCompare(b.start_time || ''));
+  const isAfter = s => s.status === 'Programme completed';
+  const dueT = myS.filter(s => s.next_follow_up === today && !isAfter(s)).sort(byWhen);
+  const overdueM = myS.filter(s => s.next_follow_up && s.next_follow_up < today && !isAfter(s)).sort((a, b) => b.next_follow_up.localeCompare(a.next_follow_up));
+  const afterDue = myS.filter(s => isAfter(s) && s.next_follow_up && s.next_follow_up <= today).sort(byWhen);
+  const fresh = myS.filter(s => s.status === 'New' && !s.next_follow_up);
+  const unassigned = d.schools.filter(s => !s.officer_id && open(s)).length;
+  const queue = [...dueT, ...overdueM, ...afterDue, ...fresh].map(s => s.id);
+  const shownN = Math.min(6, dueT.length) + Math.min(6, overdueM.length) + Math.min(4, afterDue.length) + Math.min(3, fresh.length);
+  const dayRow = (s, tag, cls) => html`<div key=${s.id} className="item click" onClick=${() => openSchool(s.id, queue)}>
+    <div className="grow"><div className="trunc" style=${{ fontWeight: 600 }}>${s.name}</div><div className="trunc small"><b>${s.next_action || 'First call'}</b> <span className="muted">· ${s.city} · ${s.coordinator || s.principal || 'No contact'}</span></div></div>
+    <span className=${'small ' + (cls || '')} style=${{ fontWeight: 700, textAlign: 'right' }}>${tag}</span></div>`;
+  const myDay = !RO && html`<div className="card" style=${{ marginBottom: 16 }}>
+    <div className="item"><div className="grow"><h2>My day</h2><div className="small muted">${myActs.length} activit${myActs.length === 1 ? 'y' : 'ies'} · ${dueT.length} due today · ${overdueM.length} overdue · ${afterDue.length} after-programme · ${fresh.length} never contacted</div></div>
+      ${queue.length > 0 && html`<button className="btn primary" onClick=${() => openSchool(queue[0], queue)}>Start working (${queue.length})</button>`}</div>
+    <div className="list">
+      ${myActs.map(p => html`<div key=${p.id} className="item click" onClick=${() => openProgramme(p.id)}><div className="grow"><div className="trunc" style=${{ fontWeight: 600 }}>${kindTag(p.kind)}${p.schools?.name}</div><div className="small muted">${p.kind || 'Young CEO Prelims'} · ${p.status}</div></div><b className="small ok">${fTime(p.start_time)}</b></div>`)}
+      ${dueT.slice(0, 6).map(s => dayRow(s, s.next_action_time ? fTime(s.next_action_time) : 'Today', 'warn'))}
+      ${overdueM.slice(0, 6).map(s => dayRow(s, fShort(s.next_follow_up), 'bad'))}
+      ${afterDue.slice(0, 4).map(s => dayRow(s, 'After programme', 'ok'))}
+      ${fresh.slice(0, 3).map(s => dayRow(s, 'New', 'muted'))}
+      ${!queue.length && !myActs.length && html`<p className="pad muted small">Nothing on your list today.${unassigned ? ' Pick an unassigned school and make the first call — it becomes yours.' : ''}</p>`}
+      ${queue.length > shownN && html`<p className="pad small muted">+${queue.length - shownN} more in your queue — “Start working” goes through all of them.</p>`}
+    </div>
+    ${unassigned > 0 && html`<div className="item small"><span className="muted">${unassigned} schools have no officer yet${me.role === 'officer' ? ' — any of them becomes yours when you log a call' : ''}.</span>
+      <button className="btn sm" style=${{ marginLeft: 'auto' }} onClick=${() => go('schools', { officer: 'none' })}>${isMgr ? 'Assign' : 'Open'}</button></div>`}</div>`;
+
   return html`
     <div className="head"><div><h1>Hello, ${me.name.split(' ')[0]}</h1><p>${RO ? 'View-only overview of the whole outreach team.' : me.role === 'coordinator' ? 'Calls and follow-ups across the whole team.' : isMgr ? 'Outreach across every officer and district.' : 'Your schools and follow-ups.'}</p></div>
-      ${!RO && html`<div className="row"><button className="btn gold" onClick=${() => go('schools', { add: true })}>+ Add school</button><button className="btn" onClick=${() => go('programmes', { add: true })}>Schedule programme</button></div>`}</div>
-
+      ${!RO && html`<div className="row"><button className="btn gold" onClick=${() => go('schools', { add: true })}>+ Add school</button><button className="btn" onClick=${() => go('programmes', { add: true })}>Schedule programme / visit</button></div>`}</div>
+    ${myDay}
     <div className="stats">${stats.map(s => html`<button key=${s.l} className=${'stat' + (s.alert && s.n ? ' alert' : '')} onClick=${() => go(s.tab || 'schools', s.go || {})}>
       <div className="num">${s.n}</div><p>${s.l}</p>${!s.alert && !s.tab && html`<div className="bar"><i style=${{ width: Math.round(s.n / total * 100) + '%' }}/></div>`}</button>`)}</div>
     <p className="soft small" style=${{ margin: '-4px 0 18px' }}>
@@ -514,10 +556,10 @@ function Dashboard({ me, team, go, openSchool, openProgramme, toast }) {
         </div>`)}
         ${!due.length && html`<p className="pad muted small">Nothing due. Pick a New school and make the first call.</p>`}</div></div>
 
-      <div className="card"><div className="item"><h2 className="grow">Programmes this week</h2><button className="btn sm" onClick=${() => go('programmes')}>Calendar</button></div>
+      <div className="card"><div className="item"><h2 className="grow">Programmes & visits this week</h2><button className="btn sm" onClick=${() => go('programmes')}>Calendar</button></div>
         <div className="list">${week.map(p => html`<div key=${p.id} className="item click" onClick=${() => openProgramme(p.id)}>
           <div style=${{ width: 84, flex: 'none' }} className="small"><b>${weekday(p.date)} ${fShort(p.date)}</b><div className="muted">${fTime(p.start_time)}</div></div>
-          <div className="grow"><div className="trunc" style=${{ fontWeight: 600 }}>${p.schools?.name}</div><div className="trunc small muted">${p.type} · ${p.expected} students</div></div>${badge(p.status)}</div>`)}
+          <div className="grow"><div className="trunc" style=${{ fontWeight: 600 }}>${kindTag(p.kind)}${p.schools?.name}</div><div className="trunc small muted">${p.kind === 'B2B school visit' ? 'B2B school visit' : p.type + ' · ' + p.expected + ' students'}</div></div>${badge(p.status)}</div>`)}
         ${!week.length && html`<p className="pad muted small">No programmes in the next 7 days.</p>`}</div></div>
     </div>
 
@@ -537,11 +579,14 @@ function Dashboard({ me, team, go, openSchool, openProgramme, toast }) {
 /* ====================================================================
    5. SCHOOLS
    ==================================================================== */
-function Schools({ me, team, params, openSchool, editSchool, refreshKey, bump, toast }) {
+function Schools({ me, team, params, openSchool, openProgramme, editSchool, refreshKey, bump, toast }) {
   const isMgr = me.role !== 'officer';
   const [bulk, setBulk] = useState(false);
   const [q, setQ] = useState(''); const [status, setStatus] = useState(params.status || '');
-  const [district, setDistrict] = useState(''); const [officer, setOfficer] = useState(isMgr || params.status || params.follow ? '' : me.id); const [follow, setFollow] = useState(params.follow || '');
+  const [view, setView] = useState(() => { if (params.view) return params.view; try { return localStorage.getItem('yceo-sview') || 'list'; } catch { return 'list'; } });
+  const pickView = v => { setView(v); try { localStorage.setItem('yceo-sview', v); } catch {} };
+  const [tpls, setTpls] = useState(false);
+  const [district, setDistrict] = useState(''); const [officer, setOfficer] = useState(params.officer || (isMgr || params.status || params.follow ? '' : me.id)); const [follow, setFollow] = useState(params.follow || '');
   const [page, setPage] = useState(0); const [rows, setRows] = useState(null); const [total, setTotal] = useState(0);
   const [sel, setSel] = useState([]); const [lists, setLists] = useState(false);
   const [prog, setProg] = useState(params.prog || ''); const [progs, setProgs] = useState({});
@@ -555,7 +600,8 @@ function Schools({ me, team, params, openSchool, editSchool, refreshKey, bump, t
       if (district) x = x.eq('district', district);
       if (officer === 'none') x = x.is('officer_id', null); else if (officer) x = x.eq('officer_id', officer);
       if (follow === 'today') x = x.eq('next_follow_up', todayStr());
-      if (follow === 'overdue') x = x.lt('next_follow_up', todayStr()).not('status', 'in', '("Programme completed","Not interested")');
+      if (follow === 'overdue') x = x.lt('next_follow_up', todayStr()).neq('status', 'Not interested');
+      if (follow === 'after') x = x.eq('status', 'Programme completed').lte('next_follow_up', todayStr());
       if (prog) {
         let px = db.from('programmes').select('school_id');
         if (prog === 'upcoming') px = px.in('status', ACTIVE_PROG).gte('date', todayStr());
@@ -566,7 +612,7 @@ function Schools({ me, team, params, openSchool, editSchool, refreshKey, bump, t
       }
       const { data, count } = await x.order('created_at', { ascending: false }).range(page * PAGE, page * PAGE + PAGE - 1);
       const ids = (data || []).map(r => r.id); let pm = {};
-      if (ids.length) { const { data: pr } = await db.from('programmes').select('id,code,school_id,date,start_time,type,status,expected,actual').in('school_id', ids);
+      if (ids.length) { const { data: pr } = await db.from('programmes').select('id,code,school_id,date,start_time,type,kind,visit_outcome,status,expected,actual').in('school_id', ids);
         (pr || []).forEach(p => (pm[p.school_id] ||= []).push(p)); }
       if (alive) { setRows(data || []); setTotal(count || 0); setSel(sel => sel.filter(id => (data || []).some(r => r.id === id))); setProgs(pm); }
     }, 250);
@@ -581,7 +627,10 @@ function Schools({ me, team, params, openSchool, editSchool, refreshKey, bump, t
 
   return html`
     <div className="head"><div><h1>Schools</h1><p>${total} school${total === 1 ? '' : 's'}${officer === me.id ? ' assigned to you' : officer === 'none' ? ' unassigned' : officer ? ' · ' + nameOf(officer) : ' in the shared list'}</p></div>
-      ${!RO && html`<div className="row">${isMgr && html`<button className="btn" onClick=${() => setLists(true)}>Stages & types</button>`}${isMgr && html`<button className="btn" onClick=${() => setBulk(true)}>Bulk upload</button>`}<button className="btn primary" onClick=${() => editSchool(null)}>+ Add school</button></div>`}</div>
+      <div className="row"><div className="seg" role="tablist" aria-label="View"><button className=${view === 'list' ? 'on' : ''} onClick=${() => pickView('list')}>List</button><button className=${view === 'calendar' ? 'on' : ''} onClick=${() => pickView('calendar')}>Calendar</button></div>
+      ${!RO && html`${isMgr && html`<button className="btn" onClick=${() => setTpls(true)}>Message templates</button>`}${isMgr && html`<button className="btn" onClick=${() => setLists(true)}>Stages & types</button>`}${isMgr && html`<button className="btn" onClick=${() => setBulk(true)}>Bulk upload</button>`}<button className="btn primary" onClick=${() => editSchool(null)}>+ Add school</button>`}</div></div>
+    ${tpls && html`<${TemplatesManager} audience="school" onClose=${() => { setTpls(false); WA.loaded = false; }} toast=${toast}/>`}
+    ${view === 'calendar' ? html`<${SchoolCalendar} me=${me} team=${team} openSchool=${openSchool} openProgramme=${openProgramme} toast=${toast} refreshKey=${refreshKey}/>` : html`
     ${bulk && html`<${BulkUpload} team=${team} onClose=${() => setBulk(false)} onDone=${bump}/>`}
     ${lists && html`<${ListsManager} toast=${toast} onClose=${() => setLists(false)} onChanged=${bump}/>`}
     <div className="card pad" style=${{ display: 'grid', gap: 10, gridTemplateColumns: 'repeat(auto-fit,minmax(170px,1fr))', marginBottom: 14 }}>
@@ -589,17 +638,17 @@ function Schools({ me, team, params, openSchool, editSchool, refreshKey, bump, t
       <${Select} value=${status} onChange=${setStatus} options=${STATUSES} blank="All stages" aria-label="Stage"/>
       <${Select} value=${district} onChange=${setDistrict} options=${C.DISTRICTS} blank="All districts" aria-label="District"/>
       <${Select} value=${officer} onChange=${setOfficer} options=${[...(isMgr ? [] : [{ value: me.id, label: 'My schools' }]), { value: 'none', label: 'Unassigned' }, ...team.filter(t => t.active && !['telecaller','ceo'].includes(t.role) && (isMgr || t.id !== me.id)).map(t => ({ value: t.id, label: t.name }))]} blank=${isMgr ? 'All officers' : 'All schools (shared list)'} aria-label="Officer"/>
-      <${Select} value=${follow} onChange=${setFollow} options=${[{ value: 'today', label: 'Next action today' }, { value: 'overdue', label: 'Overdue' }]} blank="Any next action" aria-label="Next action"/>
+      <${Select} value=${follow} onChange=${setFollow} options=${[{ value: 'today', label: 'Next action today' }, { value: 'overdue', label: 'Overdue' }, { value: 'after', label: 'After-programme follow-up due' }]} blank="Any next action" aria-label="Next action"/>
       <${Select} value=${prog} onChange=${setProg} options=${[{ value: 'any', label: 'Has a programme' }, { value: 'upcoming', label: 'Programme upcoming' }, ...['Tentative','Confirmed','Rescheduled','Completed','Cancelled'].map(v => ({ value: v, label: 'Programme ' + v.toLowerCase() })), { value: 'none', label: 'No programme yet' }]} blank="Any programme status" aria-label="Programme"/>
     </div>
     ${rows === null ? html`<p className="muted">Loading…</p>` : !rows.length ? html`<div className="card pad muted">No schools match. Clear a filter or add a school.</div>` : html`
-      <div className="card list hide-lg">${rows.map(s => html`<div key=${s.id} className="item click" onClick=${() => openSchool(s.id)}>
+      <div className="card list hide-lg">${rows.map(s => html`<div key=${s.id} className="item click" onClick=${() => openSchool(s.id, rows.map(r => r.id))}>
         <div className="grow"><div className="row" style=${{ justifyContent: 'space-between' }}><b className="trunc">${s.name}</b>${badge(s.status)}</div>
         <div className="small muted">${s.code} · ${s.city}, ${s.district}</div>
         ${(pp => pp && html`<div className="small row" style=${{ gap: 6, margin: '3px 0' }}><span className="muted">Programme:</span>${badge(pp.status)}<span>${progLine(pp)}</span>${progs[s.id].length > 1 ? html`<span className="muted">+${progs[s.id].length - 1}</span>` : ''}</div>`)(mainProg(progs[s.id] || []))}
         <div className="small">Next: ${s.next_action ? html`<b>${s.next_action}</b> · ` : ''}<b className=${followState(s.next_follow_up) === 'overdue' ? 'bad' : followState(s.next_follow_up) === 'today' ? 'warn' : ''}>${whenText(s.next_follow_up, s.next_action_time)}</b><span className=${s.officer_id === me.id ? 'ok' : 'muted'}> · ${s.officer_id === me.id ? 'You' : nameOf(s.officer_id)}</span></div></div></div>`)}</div>
       <div className="card scroll hide-sm"><table><thead><tr>${isMgr && !RO && html`<th style=${{ width: 30 }}><input type="checkbox" aria-label="Select all" checked=${rows.length > 0 && sel.length === rows.length} onChange=${e => setSel(e.target.checked ? rows.map(r => r.id) : [])}/></th>`}<th>School</th><th>District</th><th>Contact</th><th>Stage</th><th>Programme</th><th>Officer</th><th>Last contact</th><th>Next action</th></tr></thead>
-        <tbody>${rows.map(s => html`<tr key=${s.id} className="click" onClick=${() => openSchool(s.id)}>
+        <tbody>${rows.map(s => html`<tr key=${s.id} className="click" onClick=${() => openSchool(s.id, rows.map(r => r.id))}>
           ${isMgr && !RO && html`<td onClick=${e => e.stopPropagation()}><input type="checkbox" aria-label=${'Select ' + s.name} checked=${sel.includes(s.id)} onChange=${e => setSel(e.target.checked ? [...sel, s.id] : sel.filter(x => x !== s.id))}/></td>`}
           <td><b>${s.name}</b><div className="small muted">${s.code}${s.board ? ' · ' + s.board : ''}</div></td>
           <td>${s.district}<div className="small muted">${s.city}</div></td>
@@ -609,9 +658,9 @@ function Schools({ me, team, params, openSchool, editSchool, refreshKey, bump, t
           <td className=${s.officer_id === me.id ? 'ok' : s.officer_id ? '' : 'muted'}>${s.officer_id === me.id ? 'You' : nameOf(s.officer_id)}</td>
           <td>${fDate(s.last_contact)}</td><td>${s.next_action ? html`<div className="small">${s.next_action}</div>` : ''}<b className=${'small ' + (followState(s.next_follow_up) === 'overdue' ? 'bad' : followState(s.next_follow_up) === 'today' ? 'warn' : '')}>${whenText(s.next_follow_up, s.next_action_time)}</b></td></tr>`)}</tbody></table></div>
       ${isMgr && sel.length > 0 && html`<div className="row hide-sm" style=${{ marginTop: 10 }}><span className="small"><b>${sel.length} selected</b> — assign to</span>
-        <${Select} value="" onChange=${v => assign(v === 'none' ? null : v)} options=${[{ value: 'none', label: 'Unassigned' }, ...team.filter(t => t.active && !['telecaller','ceo'].includes(t.role)).map(t => ({ value: t.id, label: t.name }))]} blank="Choose officer…" style=${{ width: 230 }}/></div>`}
+        <${Select} value="" onChange=${v => assign(v === 'none' ? null : v)} options=${[{ value: 'none', label: 'Unassigned' }, ...outreachTeam(team).map(t => ({ value: t.id, label: t.name }))]} blank="Choose officer…" style=${{ width: 230 }}/></div>`}
       <div className="row" style=${{ justifyContent: 'space-between', marginTop: 12 }}><span className="small muted">Page ${page + 1} of ${pages}</span>
-        <div className="row"><button className="btn sm" disabled=${page === 0} onClick=${() => setPage(page - 1)}>Previous</button><button className="btn sm" disabled=${page + 1 >= pages} onClick=${() => setPage(page + 1)}>Next</button></div></div>`}`;
+        <div className="row"><button className="btn sm" disabled=${page === 0} onClick=${() => setPage(page - 1)}>Previous</button><button className="btn sm" disabled=${page + 1 >= pages} onClick=${() => setPage(page + 1)}>Next</button></div></div>`}`}`;
 }
 
 function SchoolForm({ me, team, school, onClose, onSaved, toast }) {
@@ -649,7 +698,7 @@ function SchoolForm({ me, team, school, onClose, onSaved, toast }) {
       <${Field} label="WhatsApp number"><input className="input" type="tel" value=${f.whatsapp || ''} onInput=${set('whatsapp')}/><//>
       <${Field} label="Email"><input className="input" type="email" value=${f.email || ''} onInput=${set('email')}/><//>
       <${Field} label="Student strength"><input className="input" type="number" min="0" value=${f.students ?? ''} onInput=${set('students')}/><//>
-      <${Field} label="Assigned officer">${isMgr ? html`<${Select} value=${f.officer_id} onChange=${set('officer_id')} options=${team.filter(t => t.active && !['telecaller','ceo'].includes(t.role)).map(t => ({ value: t.id, label: t.name }))} blank="Unassigned"/>` : html`<input className="input" disabled value=${me.name}/>`}<//>
+      <${Field} label="Assigned officer">${isMgr ? html`<${Select} value=${f.officer_id} onChange=${set('officer_id')} options=${outreachTeam(team).map(t => ({ value: t.id, label: t.name }))} blank="Unassigned"/>` : html`<input className="input" disabled value=${!school ? me.name : school.officer_id ? (team.find(t => t.id === school.officer_id)?.name || '—') : 'Unassigned — becomes yours when you log outreach'}/>`}<//>
       <${Field} label="Lead source"><${Select} value=${f.source} onChange=${set('source')} options=${C.SOURCES} blank="—"/><//>
       <${Field} label="Stage"><${Select} value=${f.status} onChange=${set('status')} options=${STATUSES}/>
         <div className="chips" style=${{ gridTemplateColumns: '1fr', marginTop: 6 }}><${AddItem} kind="school_stage" toast=${toast} label="+ New stage" onAdded=${l => set('status')(l)}/></div><//>
@@ -664,12 +713,12 @@ function SchoolForm({ me, team, school, onClose, onSaved, toast }) {
     </form><//>`;
 }
 
-function OutreachForm({ me, team, schoolId, status, onSaved, toast }) {
+function OutreachForm({ me, team, schoolId, status, cur, onSaved, toast }) {
   const [, force] = useState(0); const [stage, setStage] = useState('');
   const [f, set, setF] = useForm({ type: 'Call', done_on: todayStr(), outcome: 'Connected', remarks: '', officer_id: me.id });
-  const first = suggestSchool('Connected', 'Call', status);
+  const first = suggestSchool('Connected', 'Call', status, cur);
   const [nx, setNx] = useState({ action: first[0], date: first[1], time: first[2] });
-  const suggest = (outcome, type) => { const [a, d, t] = suggestSchool(outcome, type, status); setNx({ action: a || '', date: d || '', time: t || '' }); };
+  const suggest = (outcome, type) => { const [a, d, t] = suggestSchool(outcome, type, status, cur); setNx({ action: a || '', date: d || '', time: t || '' }); };
   const closing = f.outcome === 'Not interested';
   const [err, setErr] = useState(null); const [busy, setBusy] = useState(false);
   const save = async e => {
@@ -690,7 +739,7 @@ function OutreachForm({ me, team, schoolId, status, onSaved, toast }) {
     <div className="form two">
       <${Field} label="Date"><input className="input" type="date" max=${todayStr()} required value=${f.done_on} onInput=${set('done_on')}/><//>
       <${Field} label="Outcome"><${Select} value=${f.outcome} onChange=${v => { set('outcome')(v); suggest(v, f.type); }} options=${OUTCOMES}/><//>
-      ${me.role !== 'officer' && html`<${Field} label="Officer"><${Select} value=${f.officer_id} onChange=${set('officer_id')} options=${team.filter(t => t.active && !['telecaller','ceo'].includes(t.role)).map(t => ({ value: t.id, label: t.name }))}/><//>`}
+      ${me.role !== 'officer' && html`<${Field} label="Done by"><${Select} value=${f.officer_id} onChange=${set('officer_id')} options=${outreachTeam(team).map(t => ({ value: t.id, label: t.name }))}/><//>`}
       <${Field} label="Remarks *" full><textarea className="input" rows="2" required placeholder="Who you spoke to and what they said" value=${f.remarks} onInput=${set('remarks')}/><//>
     </div>
     ${closing ? html`<p className="small muted">No next action needed — the school will be marked Not interested.</p>`
@@ -703,13 +752,14 @@ function OutreachForm({ me, team, schoolId, status, onSaved, toast }) {
     <div><button className="btn primary" disabled=${busy}>${busy ? 'Saving…' : 'Save outreach'}</button></div></form>`;
 }
 
-function SchoolDetail({ me, team, id, onClose, editSchool, scheduleFor, openProgramme, openLead, toast, bump, refreshKey }) {
+function SchoolDetail({ me, team, id, queue, onClose, editSchool, scheduleFor, openProgramme, openSchool, openLead, toast, bump, refreshKey }) {
+  const [fix, setFix] = useState(null);
   const [s, setS] = useState(null); const [hist, setHist] = useState([]); const [progs, setProgs] = useState([]); const [leads, setLeads] = useState(null);
   const load = async () => {
     const [a, b, c] = await Promise.all([
       db.from('schools').select('*').eq('id', id).single(),
       db.from('outreach').select('*').eq('school_id', id).order('done_on', { ascending: false }).order('created_at', { ascending: false }),
-      db.from('programmes').select('id,code,date,start_time,end_time,type,venue,address,coordinator,officer_id,status,expected,actual,notes,completion_remarks,files_link').eq('school_id', id).order('date', { ascending: false }),
+      db.from('programmes').select('*').eq('school_id', id).order('date', { ascending: false }),
     ]);
     if (a.error) { toast('This school isn’t available to you.'); return onClose(); }
     setS(a.data); setHist(b.data || []); setProgs(c.data || []);
@@ -721,46 +771,67 @@ function SchoolDetail({ me, team, id, onClose, editSchool, scheduleFor, openProg
     const { error } = await db.from('schools').delete().eq('id', id); if (error) toast(nice(error)); else { toast('School deleted'); bump(); onClose(); } };
   if (!s) return html`<${Modal} title="Loading…" onClose=${onClose}><p className="muted">Loading…</p><//>`;
   const nameOf = x => team.find(t => t.id === x)?.name || 'Unassigned';
-  const canWork = !RO && (me.role !== 'officer' || s.officer_id === me.id);
+  const canWork = !RO;      // every outreach team member can work on every school
+  const isMgr = me.role !== 'officer';
+  const canFix = h => !RO && (isMgr || (h.officer_id === me.id && Date.now() - Date.parse(h.created_at) < 7 * 864e5));
+  const take = async () => { const { error } = await db.from('schools').update({ officer_id: me.id }).eq('id', s.id); if (error) toast(nice(error)); else { toast('This school is now yours'); load(); bump(); } };
+  const saveFix = async () => { if (fix.remarks.trim().length < 2) return toast('Add remarks');
+    const { error } = await db.from('outreach').update({ remarks: fix.remarks.trim(), outcome: fix.outcome, done_on: fix.done_on }).eq('id', fix.id);
+    if (error) return toast(nice(error)); setFix(null); toast('Entry corrected'); load(); bump(); };
+  const delFix = async h => { if (!confirm('Delete this entry from the history?')) return;
+    const { error } = await db.from('outreach').delete().eq('id', h.id); if (error) toast(nice(error)); else { toast('Entry deleted'); load(); bump(); } };
+  const qi = queue ? queue.indexOf(id) : -1;
   const info = [['School ID', s.code], ['City', s.city + ', ' + s.district], ['Address', s.address], ['Category / board', [s.category, s.board].filter(Boolean).join(' · ')],
     ['Principal', s.principal], ['Coordinator', s.coordinator], ['Phone', s.phone], ['WhatsApp', s.whatsapp], ['Email', s.email], ['Students', s.students],
     ['Officer', nameOf(s.officer_id)], ['Lead source', s.source], ['Last contact', fDate(s.last_contact)], ['Remarks', s.remarks]];
-  return html`<${Modal} title=${s.name} sub=${html`${badge(s.status)} <span style=${{ marginLeft: 6 }}>${s.code} · ${s.city}</span>`} onClose=${onClose}>
+  return html`<${Modal} title=${s.name} sub=${html`${badge(s.status)} <span style=${{ marginLeft: 6 }}>${s.code} · ${s.city} · ${s.officer_id ? (s.officer_id === me.id ? 'Yours' : nameOf(s.officer_id)) : 'Unassigned'}</span>`} onClose=${onClose}>
+    ${qi >= 0 && html`<div className="row small" style=${{ justifyContent: 'space-between', marginBottom: 10 }}><span className="muted">School ${qi + 1} of ${queue.length} in your list</span>
+      <div className="row" style=${{ gap: 6 }}><button className="btn sm" disabled=${qi === 0} onClick=${() => openSchool(queue[qi - 1], queue)}>‹ Previous</button><button className="btn sm primary" disabled=${qi + 1 >= queue.length} onClick=${() => openSchool(queue[qi + 1], queue)}>Next school ›</button></div></div>`}
     <div className="row" style=${{ marginBottom: 14 }}>
       ${s.phone && html`<a className="btn" href=${tel(s.phone)}>${I.phone} Call</a>`}
       ${(s.whatsapp || s.phone) && html`<a className="btn" href=${wa(s.whatsapp || s.phone)} target="_blank">${I.wa} WhatsApp</a>`}
       ${canWork && html`<button className="btn" onClick=${() => editSchool(s)}>Edit</button>`}
-      ${canWork && html`<button className="btn gold" onClick=${() => scheduleFor(s)}>Schedule programme</button>`}</div>
-    ${!canWork && !RO && html`<div className="msg warn" style=${{ marginBottom: 16, color: 'var(--ink)' }}>This school belongs to <b>${s.officer_id ? nameOf(s.officer_id) : 'nobody yet (unassigned)'}</b>. You can see its details and history; only ${s.officer_id ? 'they' : 'the officer it’s assigned to'} or the coordinator can update it. Ask the coordinator if it should be yours.</div>`}
+      ${canWork && html`<button className="btn gold" onClick=${() => scheduleFor(s)}>Schedule programme / visit</button>`}
+      ${canWork && !s.officer_id && html`<button className="btn" onClick=${take}>Make it mine</button>`}</div>
+    ${canWork && s.officer_id && s.officer_id !== me.id && me.role === 'officer' && html`<p className="small muted" style=${{ margin: '-6px 0 12px' }}>${nameOf(s.officer_id)}'s school — you can still log calls and visits here; they'll see it in the history.</p>`}
     <${NextBanner} row=${s} actions=${SCHOOL_ACTIONS} closed=${CLOSED.includes(s.status)} readOnly=${!canWork} onSave=${async v => { const { error } = await db.from('schools').update({ next_action: v.action, next_follow_up: v.date, next_action_time: v.time || null }).eq('id', s.id); if (error) toast(nice(error)); else { toast('Next action saved'); load(); bump(); } }}/>
     ${canWork && html`<h3 style=${{ marginBottom: 10 }}>Log outreach</h3>
-    <${OutreachForm} key=${s.status} me=${me} team=${team} schoolId=${s.id} status=${s.status} toast=${toast} onSaved=${() => { toast('Outreach saved'); load(); bump(); }}/>`}
+    <${OutreachForm} key=${s.status + (s.next_action || '')} me=${me} team=${team} schoolId=${s.id} status=${s.status} cur=${s.next_action} toast=${toast} onSaved=${() => { toast('Outreach saved'); load(); bump(); }}/>
+    <h3 style=${{ margin: '22px 0 10px' }}>Message the principal / coordinator</h3>
+    <${SchoolMessages} s=${s} progs=${progs} me=${me} toast=${toast} onLogged=${() => { load(); bump(); }}/>`}
     <h3 style=${{ margin: '22px 0 10px' }}>Programme status</h3>
     ${(() => { const mp = mainProg(progs);
-      if (!mp) return html`<div className="card pad"><div className="row" style=${{ justifyContent: 'space-between' }}><span className="soft small">No programme scheduled for this school yet.</span>
-        ${canWork && html`<button className="btn sm gold" onClick=${() => scheduleFor(s)}>Schedule programme</button>`}</div></div>`;
+      if (!mp) return html`<div className="card pad"><div className="row" style=${{ justifyContent: 'space-between' }}><span className="soft small">No programme or visit scheduled for this school yet.</span>
+        ${canWork && html`<button className="btn sm gold" onClick=${() => scheduleFor(s)}>Schedule</button>`}</div></div>`;
       const past = mp.date < todayStr(), rows = [
         ['Date & time', `${weekday(mp.date)}, ${fDate(mp.date)} · ${fTime(mp.start_time)}${mp.end_time ? ' – ' + fTime(mp.end_time) : ''}`],
         ['Where', `${mp.type}${mp.venue ? ' · ' + mp.venue : ''}`], ['Address', mp.address],
-        ['Students', mp.status === 'Completed' ? `${mp.actual ?? 0} attended of ${mp.expected} expected` : `${mp.expected} expected`],
+        mp.kind === 'B2B school visit' ? ['Visit result', mp.visit_outcome ? `${mp.visit_outcome}${mp.met_with ? ' · met ' + mp.met_with : ''}` : ''] : ['Students', mp.status === 'Completed' ? `${mp.actual ?? 0} attended of ${mp.expected ?? '—'} expected` : `${mp.expected ?? '—'} expected`],
         ['School contact', mp.coordinator], ['Officer', nameOf(mp.officer_id)],
         ['Notes', mp.notes], ['Completion remarks', mp.completion_remarks]].filter(r => r[1]);
-      const note = mp.status === 'Completed' ? ['ok', 'Programme done.'] : mp.status === 'Cancelled' ? ['bad', 'This programme was cancelled.'] : past ? ['bad', 'The date has passed — open the programme and mark it Completed or reschedule it.'] : mp.status === 'Tentative' ? ['warn', 'Date not confirmed yet — confirm it with the school.'] : ['ok', `Confirmed · ${dayDiff(todayStr(), mp.date) === 0 ? 'today' : 'in ' + dayDiff(todayStr(), mp.date) + ' day' + (dayDiff(todayStr(), mp.date) === 1 ? '' : 's')}.`];
+      const vis = mp.kind === 'B2B school visit', what = vis ? 'visit' : 'programme';
+      const note = mp.status === 'Completed' ? ['ok', vis ? 'Visit done.' : 'Programme done.'] : mp.status === 'Cancelled' ? ['bad', `This ${what} was cancelled.`] : past ? ['bad', vis ? 'The visit date has passed — open it and add the visit report, or reschedule it.' : 'The date has passed — open the programme and mark it Completed or reschedule it.'] : mp.status === 'Tentative' ? ['warn', 'Date not confirmed yet — confirm it with the school.'] : ['ok', `Confirmed · ${dayDiff(todayStr(), mp.date) === 0 ? 'today' : 'in ' + dayDiff(todayStr(), mp.date) + ' day' + (dayDiff(todayStr(), mp.date) === 1 ? '' : 's')}.`];
       return html`<div className="card">
-        <div className="item"><div className="grow"><b>${mp.code}</b> ${badge(mp.status)}<div className=${'small ' + note[0]} style=${{ marginTop: 4, fontWeight: 600 }}>${note[1]}</div></div>
+        <div className="item"><div className="grow">${kindTag(mp.kind)}<b>${mp.code}</b> ${badge(mp.status)}<div className=${'small ' + note[0]} style=${{ marginTop: 4, fontWeight: 600 }}>${note[1]}</div></div>
           <button className="btn sm" onClick=${() => openProgramme(mp.id)}>Open programme</button></div>
         ${rows.map(([k, v]) => html`<div key=${k} className="item small"><span className="muted" style=${{ width: 130, flex: 'none' }}>${k}</span><span>${v}</span></div>`)}
         ${mp.files_link && html`<div className="item small"><span className="muted" style=${{ width: 130, flex: 'none' }}>Photos & files</span><a href=${mp.files_link} target="_blank" rel="noopener">Open folder</a></div>`}
       </div>`; })()}
     ${progs.length > 1 && html`<h3 style=${{ margin: '18px 0 10px', fontSize: 15 }}>All programmes at this school (${progs.length})</h3>
-      <div className="card list">${progs.map(p => html`<div key=${p.id} className="item click" onClick=${() => openProgramme(p.id)}><div className="grow"><b>${fDate(p.date)}, ${fTime(p.start_time)}</b><div className="small muted">${p.code} · ${p.type} · ${p.status === 'Completed' ? (p.actual ?? 0) + ' attended' : p.expected + ' expected'}</div></div>${badge(p.status)}</div>`)}</div>`}
+      <div className="card list">${progs.map(p => html`<div key=${p.id} className="item click" onClick=${() => openProgramme(p.id)}><div className="grow">${kindTag(p.kind)}<b>${fDate(p.date)}, ${fTime(p.start_time)}</b><div className="small muted">${p.code} · ${p.kind === 'B2B school visit' ? (p.visit_outcome || 'Visit') : p.type + ' · ' + (p.status === 'Completed' ? (p.actual ?? 0) + ' attended' : (p.expected ?? '—') + ' expected')}</div></div>${badge(p.status)}</div>`)}</div>`}
     ${leads && html`<h3 style=${{ margin: '22px 0 10px' }}>Young CEO leads from this school (${leads.length})</h3>
       ${leads.length ? html`<p className="small soft" style=${{ margin: '0 0 8px' }}>${['Young CEO 2.0','Preliminary Programme'].map(t => `${leads.filter(x => x.lead_type === t).length} ${t === 'Preliminary Programme' ? 'preliminary' : 'Young CEO 2.0'}`).join(' · ')} · ${leads.filter(x => ['Paid','Idea submitted','Shortlisted'].includes(x.stage)).length} paid</p>
         <div className="card list">${leads.slice(0, 10).map(x => html`<div key=${x.id} className="item click" onClick=${() => openLead && openLead(x.id)}><div className="grow"><b>${x.name}</b> <span className="small muted">${x.category || ''}</span></div>${typeTag(x.lead_type)}${badge(x.stage)}</div>`)}</div>
         ${leads.length > 10 && html`<p className="small muted">…and ${leads.length - 10} more (see Young CEO Leads → filter by school)</p>`}`
       : html`<p className="small muted">No leads linked yet. Leads whose school is picked from this list appear here.</p>`}`}
     <h3 style=${{ margin: '22px 0 10px' }}>History</h3>
-    ${hist.length ? html`<div className="timeline">${hist.map(h => html`<div key=${h.id}><b className="small">${h.type} · ${h.outcome}</b><div className="small muted">${fDate(h.done_on)} · ${nameOf(h.officer_id)}${h.next_follow_up ? ' · next: ' + (h.next_action || 'follow-up') + ', ' + whenText(h.next_follow_up, h.next_action_time) : ''}</div><div className="small">${h.remarks}</div></div>`)}</div>` : html`<p className="muted small">No outreach logged yet.</p>`}
+    ${hist.length ? html`<div className="timeline">${hist.map(h => html`<div key=${h.id}>${fix?.id === h.id ? html`<div className="form" style=${{ gap: 8 }}>
+        <div className="form two" style=${{ gap: 8 }}><input className="input" type="date" max=${todayStr()} value=${fix.done_on} onInput=${e => setFix({ ...fix, done_on: e.target.value })}/>
+          <${Select} value=${fix.outcome} onChange=${v => setFix({ ...fix, outcome: v })} options=${[...OUTCOMES, 'Message sent']}/></div>
+        <textarea className="input" rows="2" value=${fix.remarks} onInput=${e => setFix({ ...fix, remarks: e.target.value })}/>
+        <div className="row" style=${{ gap: 6 }}><button className="btn sm primary" onClick=${saveFix}>Save</button><button className="btn sm" onClick=${() => setFix(null)}>Cancel</button></div></div>`
+      : html`<b className="small">${h.type} · ${h.outcome}</b><div className="small muted">${fDate(h.done_on)} · ${nameOf(h.officer_id)}${h.next_follow_up ? ' · next: ' + (h.next_action || 'follow-up') + ', ' + whenText(h.next_follow_up, h.next_action_time) : ''}
+        ${canFix(h) && html` · <button className="linkbtn" style=${{ border: 0, background: 'none', color: 'var(--brand)', cursor: 'pointer', padding: 0, font: 'inherit' }} onClick=${() => setFix({ id: h.id, remarks: h.remarks, outcome: h.outcome, done_on: h.done_on })}>Edit</button> · <button style=${{ border: 0, background: 'none', color: 'var(--bad, #b42318)', cursor: 'pointer', padding: 0, font: 'inherit' }} onClick=${() => delFix(h)}>Delete</button>`}</div><div className="small">${h.remarks}</div>`}</div>`)}</div>` : html`<p className="muted small">No outreach logged yet.</p>`}
     <h3 style=${{ margin: '22px 0 10px' }}>Details</h3>
     <div className="card list">${info.map(([k, v]) => html`<div key=${k} className="item small"><span className="muted" style=${{ width: 120, flex: 'none' }}>${k}</span><span>${v || '—'}</span></div>`)}</div>
     ${me.role === 'admin' && html`<button className="btn danger" style=${{ marginTop: 16 }} onClick=${del}>Delete school</button>`}
@@ -773,7 +844,7 @@ function SchoolDetail({ me, team, id, onClose, editSchool, scheduleFor, openProg
 function Programmes({ me, team, params, openProgramme, newProgramme, refreshKey }) {
   const [view, setView] = useState(innerWidth < 760 ? 'week' : 'month');
   const [anchor, setAnchor] = useState(todayStr());
-  const [rows, setRows] = useState([]); const [filter, setFilter] = useState('');
+  const [rows, setRows] = useState([]); const [filter, setFilter] = useState(''); const [kind, setKind] = useState('');
   useEffect(() => { if (params.add) newProgramme(null); }, []);
   // visible range
   const range = useMemo(() => {
@@ -789,29 +860,30 @@ function Programmes({ me, team, params, openProgramme, newProgramme, refreshKey 
     db.from('programmes').select('*, schools(name,district)').gte('date', range[0]).lte('date', range[1]).order('date').order('start_time')
       .then(({ data }) => setRows(data || []));
   }, [range[0], range[1], refreshKey]);
-  const shown = rows.filter(p => filter ? p.type === filter : true).filter(p => view === 'list' || p.status !== 'Cancelled');
+  const shown = rows.filter(p => filter ? p.type === filter : true).filter(p => kind ? (p.kind || 'Young CEO Prelims') === kind : true).filter(p => view === 'list' || p.status !== 'Cancelled');
   const byDay = shown.reduce((m, p) => { (m[p.date] ||= []).push(p); return m; }, {});
   const days = []; for (let d = range[0]; d <= range[1]; d = addDays(d, 1)) days.push(d);
   const step = n => setAnchor(view === 'month' ? addDays(anchor.slice(0, 8) + '15', 30 * n).slice(0, 8) + '01' : addDays(anchor, (view === 'week' ? 7 : 1) * n));
   const title = view === 'month' ? `${MONTHS[+anchor.slice(5, 7) - 1]} ${anchor.slice(0, 4)}` : view === 'day' ? `${weekday(anchor)}, ${fDate(anchor)}` : view === 'week' ? `${fShort(range[0])} – ${fDate(range[1])}` : 'Last 60 days and next 4 months';
   const cls = p => 'ev ' + (p.status === 'Completed' ? 'done' : p.type === 'At AIMER Campus' ? 'campus' : 'school');
+  const pre = p => p.kind && p.kind !== 'Young CEO Prelims' ? KIND_SHORT[p.kind] + ': ' : '';
   const today = todayStr();
   const nameOf = id => team.find(t => t.id === id)?.name || '';
 
   const agenda = list => html`<div className="grid">${list.filter(d => byDay[d] || view === 'day').map(d => html`<div key=${d}>
     <div className=${'small ' + (d === today ? 'warn' : 'soft')} style=${{ fontWeight: 700, marginBottom: 6 }}>${weekday(d)}, ${fDate(d)}${d === today ? ' · Today' : ''}</div>
     ${(byDay[d] || []).map(p => html`<button key=${p.id} className=${cls(p)} style=${{ padding: 12, fontSize: 14, whiteSpace: 'normal' }} onClick=${() => openProgramme(p.id)}>
-      <div className="row" style=${{ justifyContent: 'space-between' }}><b>${fTime(p.start_time)}–${fTime(p.end_time)} · ${p.schools?.name}</b>${badge(p.status)}</div>
-      <div className="small soft" style=${{ fontWeight: 500 }}>${p.type} · ${p.venue} · ${nameOf(p.officer_id)} · ${p.actual ?? p.expected} students</div></button>`)}
+      <div className="row" style=${{ justifyContent: 'space-between' }}><b>${fTime(p.start_time)}–${fTime(p.end_time)} · ${pre(p)}${p.schools?.name}</b>${badge(p.status)}</div>
+      <div className="small soft" style=${{ fontWeight: 500 }}>${p.kind === 'B2B school visit' ? 'B2B visit' + (p.coordinator ? ' · meeting ' + p.coordinator : '') : p.type + ' · ' + p.venue} · ${nameOf(p.officer_id)}${p.kind === 'B2B school visit' ? '' : ' · ' + (p.actual ?? p.expected) + ' students'}</div></button>`)}
     ${!byDay[d] && html`<p className="muted small">Nothing scheduled.</p>`}</div>`)}
     ${!list.some(d => byDay[d]) && view !== 'day' && html`<div className="card pad muted">No programmes in this period.</div>`}</div>`;
 
   return html`
-    <div className="head"><div><h1>Programmes</h1><p>Aimer Young CEO Preliminary Programme — at AIMER Campus or at the school.</p></div>
-      ${!RO && html`<button className="btn gold" onClick=${() => newProgramme(null)}>+ Schedule programme</button>`}</div>
+    <div className="head"><div><h1>Programmes & visits</h1><p>Young CEO prelims, in-campus Young CEO events and B2B school visits.</p></div>
+      ${!RO && html`<button className="btn gold" onClick=${() => newProgramme(null)}>+ Schedule</button>`}</div>
     <div className="row" style=${{ justifyContent: 'space-between', marginBottom: 12 }}>
       <div className="row">${view !== 'list' && html`<button className="btn sm" aria-label="Previous" onClick=${() => step(-1)}>‹</button><button className="btn sm" onClick=${() => setAnchor(todayStr())}>Today</button><button className="btn sm" aria-label="Next" onClick=${() => step(1)}>›</button>`}<h2 style=${{ marginLeft: 6 }}>${title}</h2></div>
-      <div className="row"><${Select} value=${filter} onChange=${setFilter} options=${P_TYPES} blank="Campus + school" aria-label="Type" style=${{ width: 'auto', padding: '6px 10px' }}/>
+      <div className="row"><${Select} value=${kind} onChange=${setKind} options=${KINDS} blank="All activities" aria-label="Activity" style=${{ width: 'auto', padding: '6px 10px' }}/><${Select} value=${filter} onChange=${setFilter} options=${P_TYPES} blank="Campus + school" aria-label="Type" style=${{ width: 'auto', padding: '6px 10px' }}/>
         <div className="seg">${['month','week','day','list'].map(v => html`<button key=${v} className=${view === v ? 'on' : ''} onClick=${() => setView(v)}>${v[0].toUpperCase() + v.slice(1)}</button>`)}</div></div>
     </div>
     <p className="small soft" style=${{ marginBottom: 10 }}><span className="ev campus" style=${{ display: 'inline', marginRight: 6 }}>At AIMER Campus</span><span className="ev school" style=${{ display: 'inline', marginRight: 6 }}>At school</span><span className="ev done" style=${{ display: 'inline' }}>Completed</span></p>
@@ -819,12 +891,12 @@ function Programmes({ me, team, params, openProgramme, newProgramme, refreshKey 
         ${['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(d => html`<div key=${d} className="dow">${d}</div>`)}
         ${days.map(d => html`<div key=${d} className=${'day' + (d.slice(0, 7) !== anchor.slice(0, 7) ? ' off' : '')}>
           <button className=${'dnum' + (d === today ? ' today' : '')} style=${{ border: 0, background: d === today ? 'var(--brand)' : 'none', color: d === today ? 'var(--on-brand)' : 'inherit', cursor: 'pointer' }} onClick=${() => { setAnchor(d); setView('day'); }}>${+d.slice(8)}</button>
-          ${(byDay[d] || []).slice(0, 3).map(p => html`<button key=${p.id} className=${cls(p)} onClick=${() => openProgramme(p.id)}>${fTime(p.start_time)} ${p.schools?.name}</button>`)}
+          ${(byDay[d] || []).slice(0, 3).map(p => html`<button key=${p.id} className=${cls(p)} onClick=${() => openProgramme(p.id)}>${fTime(p.start_time)} ${pre(p)}${p.schools?.name}</button>`)}
           ${(byDay[d] || []).length > 3 && html`<button className="small" style=${{ border: 0, background: 'none', color: 'var(--brand)', fontWeight: 700, cursor: 'pointer' }} onClick=${() => { setAnchor(d); setView('day'); }}>+${byDay[d].length - 3} more</button>`}
         </div>`)}</div></div>
       <div className="hide-lg">${agenda(days.filter(d => d.slice(0, 7) === anchor.slice(0, 7)))}</div>`
-    : view === 'list' ? html`<div className="card scroll"><table><thead><tr><th>Date</th><th>School</th><th>Type</th><th>Officer</th><th className="r">Students</th><th>Status</th></tr></thead>
-        <tbody>${shown.map(p => html`<tr key=${p.id} className="click" onClick=${() => openProgramme(p.id)}><td><b>${fDate(p.date)}</b><div className="small muted">${fTime(p.start_time)} · ${p.code}</div></td><td>${p.schools?.name}</td><td>${p.type}</td><td>${nameOf(p.officer_id)}</td><td className="r">${p.actual ?? p.expected}</td><td>${badge(p.status)}</td></tr>`)}
+    : view === 'list' ? html`<div className="card scroll"><table><thead><tr><th>Date</th><th>School</th><th>Activity</th><th>Officer</th><th className="r">Students</th><th>Status</th></tr></thead>
+        <tbody>${shown.map(p => html`<tr key=${p.id} className="click" onClick=${() => openProgramme(p.id)}><td><b>${fDate(p.date)}</b><div className="small muted">${fTime(p.start_time)} · ${p.code}${p.gtm_id ? ' · ' + p.gtm_id : ''}</div></td><td>${p.schools?.name}</td><td>${p.kind || 'Young CEO Prelims'}<div className="small muted">${p.kind === 'B2B school visit' ? (p.visit_outcome || '') : p.type}</div></td><td>${nameOf(p.officer_id)}</td><td className="r">${p.kind === 'B2B school visit' ? '—' : p.actual ?? p.expected}</td><td>${badge(p.status)}</td></tr>`)}
         ${!shown.length && html`<tr><td colSpan="6" className="muted">No programmes yet.</td></tr>`}</tbody></table></div>`
     : agenda(days)}`;
 }
@@ -845,66 +917,74 @@ function SchoolPicker({ value, onPick }) {
 function ProgrammeForm({ me, team, programme, school, onClose, onSaved }) {
   const isMgr = me.role !== 'officer';
   const [sch, setSch] = useState(school || (programme && programme.schools ? { id: programme.school_id, ...programme.schools } : null));
-  const [f, set, setF] = useForm(programme || { type: 'At AIMER Campus', venue: C.CAMPUS_VENUE, address: C.CAMPUS_ADDRESS, start_time: '10:00', end_time: '12:30', status: 'Tentative', officer_id: school?.officer_id || (me.role === 'coordinator' ? '' : me.id) });
+  const [f, set, setF] = useForm(programme ? { kind: 'Young CEO Prelims', ...programme } : { kind: 'Young CEO Prelims', type: 'At AIMER Campus', venue: C.CAMPUS_VENUE, address: C.CAMPUS_ADDRESS, start_time: '10:00', end_time: '12:30', status: 'Tentative', officer_id: me.role === 'officer' ? me.id : school?.officer_id || me.id });
+  const visit = f.kind === 'B2B school visit';
+  const pickKind = k => setF(p => k === 'B2B school visit'
+    ? { ...p, kind: k, type: 'At school', venue: sch?.name || '', address: [sch?.address, sch?.city, sch?.district].filter(Boolean).join(', '), start_time: p.kind === k ? p.start_time : '11:00', end_time: p.kind === k ? p.end_time : '11:45' }
+    : { ...p, kind: k, ...(p.kind === 'B2B school visit' ? { start_time: '10:00', end_time: '12:30' } : {}) });
   const [clash, setClash] = useState([]); const [err, setErr] = useState(null); const [busy, setBusy] = useState(false); const [anyway, setAnyway] = useState(false);
   const pickType = t => setF(p => ({ ...p, type: t, ...(t === 'At AIMER Campus' ? { venue: C.CAMPUS_VENUE, address: C.CAMPUS_ADDRESS } : { venue: sch?.name || '', address: [sch?.address, sch?.city, sch?.district].filter(Boolean).join(', ') }) }));
-  const pickSchool = s => { setSch(s); if (s) setF(p => ({ ...p, coordinator: p.coordinator || s.coordinator || '', officer_id: s.officer_id || p.officer_id, ...(p.type === 'At school' ? { venue: s.name, address: [s.address, s.city, s.district].filter(Boolean).join(', ') } : {}) })); };
+  const pickSchool = s => { setSch(s); if (s) setF(p => ({ ...p, coordinator: p.coordinator || s.coordinator || '', officer_id: me.role === 'officer' ? p.officer_id : s.officer_id || p.officer_id, ...(p.type === 'At school' ? { venue: s.name, address: [s.address, s.city, s.district].filter(Boolean).join(', ') } : {}) })); };
   const save = async e => {
     e.preventDefault(); setErr(null);
     if (!sch) return setErr('Choose a school.');
     if (f.end_time <= f.start_time) return setErr('End time must be after start time.');
     setBusy(true);
-    const officer = isMgr ? f.officer_id : me.id;
+    const officer = f.officer_id || me.id;
     if (f.status !== 'Cancelled' && !anyway) {
       const { data } = await db.rpc('programme_clashes', { p_date: f.date, p_start: f.start_time, p_end: f.end_time, p_officer: officer, p_type: f.type, p_exclude: programme?.id || null });
       if (data?.length) { setClash(data); setBusy(false); return; }
     }
     const moved = programme && (programme.date !== f.date || programme.start_time.slice(0, 5) !== f.start_time.slice(0, 5));
     const row = { school_id: sch.id, type: f.type, date: f.date, start_time: f.start_time, end_time: f.end_time, venue: f.venue, address: f.address,
-      expected: +f.expected, officer_id: officer, coordinator: f.coordinator || null, notes: f.notes || null, files_link: f.files_link || null,
+      expected: f.expected === '' || f.expected == null ? null : +f.expected, officer_id: officer, coordinator: f.coordinator || null, notes: f.notes || null, files_link: f.files_link || null,
+      kind: f.kind || 'Young CEO Prelims', gtm_id: (f.gtm_id || '').trim() || null,
       status: moved && ['Tentative','Confirmed'].includes(f.status) ? 'Rescheduled' : f.status };
     const res = programme ? await db.from('programmes').update(row).eq('id', programme.id).select('id').single() : await db.from('programmes').insert(row).select('id').single();
     setBusy(false);
     if (res.error) setErr(nice(res.error)); else onSaved(res.data.id);
   };
-  return html`<${Modal} title=${programme ? 'Edit / reschedule ' + programme.code : 'Schedule programme'} sub="We check officer and AIMER Campus availability before saving." onClose=${onClose}>
+  return html`<${Modal} title=${programme ? 'Edit / reschedule ' + programme.code : 'Schedule an activity'} sub="We check officer and AIMER Campus availability before saving." onClose=${onClose}>
     <form className="form two" onSubmit=${save}>
+      <div className="full chips" style=${{ gridTemplateColumns: 'repeat(3,1fr)' }} role="radiogroup" aria-label="Activity">${KINDS.map(k => html`<button type="button" key=${k} role="radio" aria-checked=${f.kind === k} className=${'chip' + (f.kind === k ? ' on' : '')} style=${{ padding: 12, textAlign: 'left' }} onClick=${() => pickKind(k)}>
+        ${k}<div className="small" style=${{ fontWeight: 400, marginTop: 2 }}>${k === 'Young CEO Prelims' ? 'Preliminary programme for students' : k === 'Young CEO event' ? 'In-campus Young CEO event' : 'Meet the principal / management'}</div></button>`)}</div>
       <${Field} label="School *" full>${school || programme ? html`<input className="input" disabled value=${sch?.name || ''}/>` : html`<${SchoolPicker} value=${sch} onPick=${pickSchool}/>`}<//>
-      <div className="full chips" style=${{ gridTemplateColumns: '1fr 1fr' }}>${P_TYPES.map(t => html`<button type="button" key=${t} className=${'chip' + (f.type === t ? ' on' : '')} style=${{ padding: 14, textAlign: 'left' }} onClick=${() => pickType(t)}>
-        ${t}<div className="small" style=${{ fontWeight: 400, marginTop: 2 }}>${t === 'At AIMER Campus' ? 'School brings students to AIMER' : 'Our team runs it at the school'}</div></button>`)}</div>
+      ${!visit && html`<div className="full chips" style=${{ gridTemplateColumns: '1fr 1fr' }}>${P_TYPES.map(t => html`<button type="button" key=${t} className=${'chip' + (f.type === t ? ' on' : '')} style=${{ padding: 14, textAlign: 'left' }} onClick=${() => pickType(t)}>
+        ${t}<div className="small" style=${{ fontWeight: 400, marginTop: 2 }}>${t === 'At AIMER Campus' ? 'School brings students to AIMER' : 'Our team runs it at the school'}</div></button>`)}</div>`}
       <${Field} label="Venue *"><input className="input" required value=${f.venue || ''} onInput=${set('venue')}/><//>
       <${Field} label="Full address *"><input className="input" required value=${f.address || ''} onInput=${set('address')}/><//>
       <${Field} label="Date *"><input className="input" type="date" required value=${f.date || ''} onInput=${set('date')}/><//>
       <div className="form two" style=${{ gap: 10 }}><${Field} label="Starts *"><input className="input" type="time" required value=${(f.start_time || '').slice(0, 5)} onInput=${set('start_time')}/><//>
         <${Field} label="Ends *"><input className="input" type="time" required value=${(f.end_time || '').slice(0, 5)} onInput=${set('end_time')}/><//></div>
-      <${Field} label="Expected students *"><input className="input" type="number" min="1" required value=${f.expected ?? ''} onInput=${set('expected')}/><//>
-      <${Field} label="Outreach officer">${isMgr ? html`<${Select} value=${f.officer_id} onChange=${set('officer_id')} options=${team.filter(t => t.active && !['coordinator','telecaller','ceo'].includes(t.role)).map(t => ({ value: t.id, label: t.name }))} blank="Choose…" required/>` : html`<input className="input" disabled value=${me.name}/>`}<//>
-      <${Field} label="School coordinator"><input className="input" value=${f.coordinator || ''} onInput=${set('coordinator')}/><//>
+      ${!visit && html`<${Field} label="Expected students *"><input className="input" type="number" min="1" required value=${f.expected ?? ''} onInput=${set('expected')}/><//>`}
+      <${Field} label=${visit ? 'Who visits' : 'Outreach officer'}><${Select} value=${f.officer_id} onChange=${set('officer_id')} options=${outreachTeam(team).map(t => ({ value: t.id, label: t.id === me.id ? t.name + ' (me)' : t.name }))} blank="Choose…" required/><//>
+      <${Field} label=${visit ? 'Meeting with' : 'School coordinator'}><input className="input" value=${f.coordinator || ''} onInput=${set('coordinator')} placeholder=${visit ? 'Principal / manager name' : ''}/><//>
+      <${Field} label="GTM plan ID (optional)"><input className="input" value=${f.gtm_id || ''} onInput=${set('gtm_id')} placeholder="e.g. GTM-065"/><//>
       <${Field} label="Status"><${Select} value=${f.status} onChange=${set('status')} options=${P_STATUSES.filter(s => s !== 'Completed')}/><//>
       <${Field} label="Internal notes" full><textarea className="input" rows="2" value=${f.notes || ''} onInput=${set('notes')} placeholder="Transport, speakers, materials…"/><//>
       <${Field} label="Photos & documents folder (Google Drive link)" full><input className="input" type="url" value=${f.files_link || ''} onInput=${set('files_link')} placeholder="https://drive.google.com/…"/><//>
       ${clash.length > 0 && html`<div className="msg warn full"><b>Time clash</b>${clash.map(c => html`<div key=${c.code}>${c.reason}: ${c.school} (${c.code}) at ${fTime(c.start_time)}</div>`)}
         <label className="row" style=${{ marginTop: 8, color: 'var(--ink)' }}><input type="checkbox" checked=${anyway} onChange=${e => setAnyway(e.target.checked)}/> Schedule anyway</label></div>`}
       ${err && html`<div className="msg bad full">${err}</div>`}
-      <div className="row full"><button className="btn primary" disabled=${busy}>${busy ? 'Checking…' : programme ? 'Save' : 'Schedule'}</button><button type="button" className="btn" onClick=${onClose}>Cancel</button></div>
+      <div className="row full"><button className="btn primary" disabled=${busy}>${busy ? 'Checking…' : programme ? 'Save' : visit ? 'Schedule visit' : 'Schedule'}</button><button type="button" className="btn" onClick=${onClose}>Cancel</button></div>
     </form><//>`;
 }
 
 function ProgrammeDetail({ me, team, id, onClose, editProgramme, openSchool, toast, bump, refreshKey }) {
-  const [p, setP] = useState(null); const [actual, setActual] = useState(''); const [remarks, setRemarks] = useState(''); const [link, setLink] = useState('');
+  const [p, setP] = useState(null); const [actual, setActual] = useState(''); const [remarks, setRemarks] = useState(''); const [link, setLink] = useState(''); const [met, setMet] = useState(''); const [vo, setVo] = useState('Interested');
   const load = async () => { const { data, error } = await db.from('programmes').select('*, schools(name,code,city,district,address,coordinator,phone,whatsapp,officer_id)').eq('id', id).single();
     if (error) { toast('This programme isn’t available to you.'); return onClose(); } setP(data); setActual(data.actual ?? data.expected); setLink(data.files_link || ''); };
   useEffect(() => { load(); }, [id]);
   useEffect(() => { if (refreshKey) load(); }, [refreshKey]);
   if (!p) return html`<${Modal} title="Loading…" onClose=${onClose}><p className="muted">Loading…</p><//>`;
-  const canEdit = !RO && (me.role !== 'officer' || p.officer_id === me.id);
+  const canEdit = !RO; const visit = p.kind === 'B2B school visit';
   const update = async (row, msg) => { const { error } = await db.from('programmes').update(row).eq('id', id); if (error) toast(nice(error)); else { toast(msg); load(); bump(); } };
   const live = !['Completed','Cancelled'].includes(p.status);
-  return html`<${Modal} title=${p.schools?.name} sub=${html`${badge(p.status)} <span style=${{ marginLeft: 6 }}>${p.code} · ${p.type}</span>`} onClose=${onClose}>
+  return html`<${Modal} title=${p.schools?.name} sub=${html`${kindTag(p.kind)}${badge(p.status)} <span style=${{ marginLeft: 6 }}>${p.code} · ${p.kind || 'Young CEO Prelims'}${visit ? '' : ' · ' + p.type}${p.gtm_id ? ' · ' + p.gtm_id : ''}</span>`} onClose=${onClose}>
     <div className="card pad" style=${{ marginBottom: 14 }}>
       <div className="num" style=${{ fontSize: 22, fontWeight: 700 }}>${weekday(p.date)}, ${fDate(p.date)} · ${fTime(p.start_time)}–${fTime(p.end_time)}</div>
       <p style=${{ margin: '8px 0 0' }}><b>${p.venue}</b><br/><span className="soft">${p.address}</span> · <a href=${'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(p.address)} target="_blank">Map</a></p>
-      <div className="row small" style=${{ marginTop: 12, gap: 18 }}><span>Expected <b>${p.expected}</b></span><span>Attended <b>${p.actual ?? '—'}</b></span><span>Officer <b>${team.find(t => t.id === p.officer_id)?.name || '—'}</b></span><span>Coordinator <b>${p.coordinator || '—'}</b></span></div>
+      <div className="row small" style=${{ marginTop: 12, gap: 18 }}>${visit ? html`<span>Met <b>${p.met_with || p.coordinator || '—'}</b></span><span>Result <b>${p.visit_outcome || '—'}</b></span>` : html`<span>Expected <b>${p.expected}</b></span><span>Attended <b>${p.actual ?? '—'}</b></span>`}<span>Officer <b>${team.find(t => t.id === p.officer_id)?.name || '—'}</b></span><span>Coordinator <b>${p.coordinator || '—'}</b></span></div>
       ${p.notes && html`<p className="small soft" style=${{ marginBottom: 0 }}><b>Notes:</b> ${p.notes}</p>`}
       ${p.completion_remarks && html`<p className="small" style=${{ marginBottom: 0 }}><b>Completion remarks:</b> ${p.completion_remarks}</p>`}
       ${p.files_link && html`<p className="small" style=${{ marginBottom: 0 }}><a href=${p.files_link} target="_blank">Open photos & documents folder</a></p>`}
@@ -912,14 +992,188 @@ function ProgrammeDetail({ me, team, id, onClose, editProgramme, openSchool, toa
     <div className="row" style=${{ marginBottom: 16 }}>
       ${canEdit && live && html`<button className="btn" onClick=${() => editProgramme(p)}>Edit / reschedule</button>`}
       ${canEdit && live && p.status !== 'Confirmed' && html`<button className="btn" onClick=${() => update({ status: 'Confirmed' }, 'Marked confirmed')}>Mark confirmed</button>`}
-      ${canEdit && live && html`<button className="btn danger" onClick=${() => confirm('Cancel this programme?') && update({ status: 'Cancelled' }, 'Programme cancelled')}>Cancel</button>`}
+      ${canEdit && live && html`<button className="btn danger" onClick=${() => confirm(visit ? 'Cancel this visit?' : 'Cancel this programme?') && update({ status: 'Cancelled' }, visit ? 'Visit cancelled' : 'Programme cancelled')}>Cancel</button>`}
       <button className="btn" onClick=${() => openSchool(p.school_id)}>Open school</button></div>
-    ${canEdit && live && html`<div className="card pad"><h3 style=${{ marginBottom: 10 }}>Mark completed</h3><div className="form two">
+    ${canEdit && live && visit && html`<div className="card pad"><h3 style=${{ marginBottom: 10 }}>Visit report</h3><div className="form two">
+      <${Field} label="Who did you meet? *"><input className="input" value=${met} onInput=${e => setMet(e.target.value)} placeholder="e.g. Principal Ms Rani"/><//>
+      <${Field} label="Result *"><${Select} value=${vo} onChange=${setVo} options=${VISIT_OUTCOMES}/><//>
+      <${Field} label="What was discussed *" full><textarea className="input" rows="2" value=${remarks} onInput=${e => setRemarks(e.target.value)} placeholder="Interest, possible dates, number of students, decision maker"/><//>
+      <div><button className="btn primary" onClick=${() => { if (met.trim().length < 2 || remarks.trim().length < 3) return toast('Enter who you met and what was discussed'); update({ status: 'Completed', met_with: met.trim(), visit_outcome: vo, completion_remarks: remarks.trim() }, 'Visit report saved — the next step is set on the school'); }}>Save visit report</button></div></div></div>`}
+    ${canEdit && live && !visit && html`<div className="card pad"><h3 style=${{ marginBottom: 10 }}>Mark completed</h3><div className="form two">
       <${Field} label="Students who attended *"><input className="input" type="number" min="0" value=${actual} onInput=${e => setActual(e.target.value)}/><//>
       <${Field} label="Photos & documents folder"><input className="input" type="url" value=${link} onInput=${e => setLink(e.target.value)} placeholder="Google Drive link"/><//>
       <${Field} label="Completion remarks *" full><textarea className="input" rows="2" value=${remarks} onInput=${e => setRemarks(e.target.value)} placeholder="How it went, registrations, next steps"/><//>
       <div><button className="btn primary" onClick=${() => { if (actual === '' || remarks.trim().length < 3) return toast('Enter attendance and remarks'); update({ status: 'Completed', actual: +actual, completion_remarks: remarks.trim(), files_link: link || null }, 'Programme completed'); }}>Mark completed</button></div></div></div>`}
   <//>`;
+}
+
+/* ====================================================================
+   SCHOOL FOLLOW-UP: bell, calendar, principal messages
+   ==================================================================== */
+const fillSchool = (body, s, p, me, who) => (body || '')
+  .replace(/\{contact\}/g, (who === 'principal' ? s.principal : who === 'coordinator' ? s.coordinator : s.coordinator || s.principal) || 'Sir/Madam')
+  .replace(/\{school\}/g, s.name || '').replace(/\{me\}/g, me.name || '')
+  .replace(/\{date\}/g, p ? `${weekday(p.date)}, ${fDate(p.date)}` : '[date]').replace(/\{time\}/g, p ? fTime(p.start_time) : '[time]')
+  .replace(/\{venue\}/g, p ? (p.type === 'At AIMER Campus' ? 'at AIMER Campus' : 'at your school') : '[venue]')
+  .replace(/\{students\}/g, p?.expected || '[number]').replace(/\{programme\}/g, p?.kind || 'Aimer Young CEO').replace(/\\n/g, '\n');
+const mailto = (to, subj, body) => `mailto:${encodeURIComponent(to || '')}?subject=${encodeURIComponent(subj || '')}&body=${encodeURIComponent(body)}`;
+
+function SchoolMessages({ s, progs, me, toast, onLogged }) {
+  const [list, setList] = useState(WA.loaded ? WA.school || [] : null); const [pick, setPick] = useState(''); const [who, setWho] = useState(s.coordinator ? 'coordinator' : 'principal');
+  const [text, setText] = useState(''); const [subj, setSubj] = useState(''); const [busy, setBusy] = useState(false);
+  useEffect(() => { if (!WA.loaded) loadWA().then(w => setList(w.school || [])); }, []);
+  const prog = useMemo(() => { const live = (progs || []).filter(p => p.kind !== 'B2B school visit' && !['Cancelled'].includes(p.status));
+    return live.filter(p => p.status !== 'Completed' && p.date >= todayStr()).sort((a, b) => a.date.localeCompare(b.date))[0] || live.sort((a, b) => b.date.localeCompare(a.date))[0] || null; }, [progs]);
+  const sorted = (list || []).slice().sort((a, b) => (b.stages.includes(s.status) - a.stages.includes(s.status)) || a.sort - b.sort);
+  const t = sorted.find(x => x.id === pick);
+  useEffect(() => { if (t) { setText(fillSchool(t.body, s, prog, me, who)); setSubj(fillSchool(t.email_subject || t.name, s, prog, me, who)); } }, [pick, who]);
+  if (list === null) return html`<p className="small muted">Loading templates…</p>`;
+  if (!list.length) return html`<p className="small muted">No school templates yet — run the new crm-all-updates.sql, or add them under Schools → Message templates.</p>`;
+  const phone = s.whatsapp || s.phone;
+  const send = async via => {
+    if (!t) return;
+    const url = via === 'wa' ? wa(phone) + '?text=' + encodeURIComponent(text) : mailto(s.email, subj, text);
+    window.open(url, '_blank', 'noopener'); setBusy(true);
+    const row = { school_id: s.id, type: via === 'wa' ? 'WhatsApp' : 'Email', done_on: todayStr(), outcome: 'Message sent', officer_id: me.id,
+      remarks: `Sent “${t.name}” to ${who === 'principal' ? 'the principal' : 'the coordinator'}${(who === 'principal' ? s.principal : s.coordinator) ? ' (' + (who === 'principal' ? s.principal : s.coordinator) + ')' : ''} by ${via === 'wa' ? 'WhatsApp' : 'email'}` };
+    if (t.follow_action) { row.next_action = t.follow_action; row.next_follow_up = addDays(todayStr(), t.follow_days || 2); }
+    const { error } = await db.from('outreach').insert(row); setBusy(false);
+    if (error) toast(nice(error)); else { toast(t.follow_action ? `Logged · next: ${t.follow_action}, ${whenText(row.next_follow_up)}` : 'Message logged'); setPick(''); onLogged && onLogged(); }
+  };
+  return html`<div className="card pad" style=${{ background: 'var(--paper)' }}>
+    <div className="pills" style=${{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>${sorted.map(x => html`<button type="button" key=${x.id} className=${'pill' + (pick === x.id ? ' on' : '')} onClick=${() => setPick(pick === x.id ? '' : x.id)}>${x.name}${x.stages.includes(s.status) ? ' ★' : ''}</button>`)}</div>
+    ${t && html`<div className="form" style=${{ marginTop: 10, gap: 8 }}>
+      <div className="row small" style=${{ gap: 8 }}><span className="muted">To:</span>
+        ${[['principal', 'Principal', s.principal], ['coordinator', 'Coordinator', s.coordinator]].map(([k, l, n]) => html`<button type="button" key=${k} className=${'pill' + (who === k ? ' on' : '')} onClick=${() => setWho(k)}>${l}${n ? ' · ' + n : ''}</button>`)}</div>
+      <input className="input" value=${subj} onInput=${e => setSubj(e.target.value)} aria-label="Email subject" placeholder="Email subject"/>
+      <textarea className="input" rows="8" value=${text} onInput=${e => setText(e.target.value)} aria-label="Message"/>
+      <div className="row" style=${{ gap: 8 }}>
+        <button type="button" className="btn primary" disabled=${!phone || busy} onClick=${() => send('wa')}>${I.wa} Send on WhatsApp</button>
+        <button type="button" className="btn" disabled=${!s.email || busy} onClick=${() => send('mail')}>Send by email</button>
+        <span className="small muted">${!phone ? 'No phone saved. ' : ''}${!s.email ? 'No email saved. ' : ''}${t.follow_action ? `Then: ${t.follow_action} in ${t.follow_days || 2} day${(t.follow_days || 2) === 1 ? '' : 's'}` : 'Logged in the history'}</span></div></div>`}
+    <p className="small muted" style=${{ margin: '8px 0 0' }}>★ = suggested for this stage. Sending opens your WhatsApp or email app and logs it here.</p></div>`;
+}
+
+function OutreachAlerts({ me, team, openSchool, openProgramme, go, refreshKey }) {
+  const isMgr = me.role !== 'officer'; const [open, setOpen] = useState(false); const [d, setD] = useState({ mine: [], acts: [], esc: null }); const [tick, setTick] = useState(0);
+  const [perm, setPerm] = useState(() => 'Notification' in window ? Notification.permission : 'unsupported');
+  const today = todayStr();
+  useEffect(() => { let alive = true;
+    (async () => {
+      const [m, a, e] = await Promise.all([
+        fetchAll(() => db.from('schools').select('id,name,status,next_follow_up,next_action,next_action_time,city').eq('officer_id', me.id).neq('status', 'Not interested').lte('next_follow_up', today)),
+        db.from('programmes').select('id,code,date,start_time,kind,status,officer_id,schools(name)').gte('date', today).lte('date', addDays(today, 1)).not('status', 'in', '("Cancelled","Completed")').then(r => (r.data || []).filter(p => isMgr || p.officer_id === me.id)),
+        isMgr ? Promise.all([
+          db.from('programmes').select('id,code,date,kind,status,schools(name)').lt('date', today).not('status', 'in', '("Cancelled","Completed")').limit(50),
+          db.from('programmes').select('id,code,date,kind,status,schools(name)').eq('status', 'Tentative').gte('date', today).lte('date', addDays(today, 3)).limit(50),
+          db.from('schools').select('id', { count: 'exact', head: true }).is('officer_id', null).neq('status', 'Not interested'),
+        ]).then(([x, y, z]) => ({ unmarked: x.data || [], tentative: y.data || [], unassigned: z.count || 0 })) : Promise.resolve(null)]);
+      if (alive) setD({ mine: m, acts: a, esc: e });
+    })().catch(() => {});
+    return () => { alive = false; }; }, [refreshKey, tick]);
+  useEffect(() => { const iv = setInterval(() => { const now = hhmm();
+      d.mine.filter(s => s.next_follow_up === todayStr() && s.next_action_time && s.next_action_time.slice(0, 5) <= now).forEach(s => {
+        const k = `sdue:${s.id}:${s.next_follow_up}:${s.next_action_time}`; if (alertedGet().has(k)) return; alertedAdd(k);
+        notify(`School follow-up: ${s.name}`, `${s.next_action || 'Follow-up'} · ${s.next_action_time.slice(0, 5)}`, () => openSchool(s.id)); });
+      d.acts.filter(p => p.date === todayStr() && p.start_time && p.start_time.slice(0, 5) <= addMin(now, 60) && p.start_time.slice(0, 5) > now).forEach(p => {
+        const k = `pnow:${p.id}`; if (alertedGet().has(k)) return; alertedAdd(k);
+        notify(`${KIND_SHORT[p.kind] || 'Programme'} at ${fTime(p.start_time)}`, p.schools?.name || '', () => openProgramme(p.id)); });
+      if (new Date().getMinutes() % 3 === 0) setTick(x => x + 1); }, 60e3);
+    return () => clearInterval(iv); }, [d]);
+  useEffect(() => { if (d.mine.length && !alertedGet().has('sinit:' + today)) { alertedAdd('sinit:' + today); d.mine.forEach(s => s.next_action_time && alertedAdd(`sdue:${s.id}:${s.next_follow_up}:${s.next_action_time}`)); } }, [d.mine.length > 0]);
+  const now = hhmm();
+  const dueNow = d.mine.filter(s => s.next_follow_up < today || !s.next_action_time || s.next_action_time.slice(0, 5) <= now).sort(byWhen);
+  const later = d.mine.filter(s => s.next_follow_up === today && s.next_action_time && s.next_action_time.slice(0, 5) > now);
+  const escN = d.esc ? d.esc.unmarked.length + d.esc.tentative.length : 0;
+  const count = dueNow.length + d.acts.filter(p => p.date === today).length + escN;
+  const askPerm = async () => { try { const p = await Notification.requestPermission(); setPerm(p); if (p === 'granted') notify('Alerts are on', 'You will see school follow-ups and programmes here, even in another tab.'); } catch {} };
+  const rowBtn = (key, title, sub, onClick) => html`<button key=${key} className="item click small" style=${{ width: '100%', border: 0, background: 'none', textAlign: 'left', alignItems: 'flex-start' }} onClick=${() => { setOpen(false); onClick(); }}><div className="grow"><b>${title}</b><div className="muted">${sub}</div></div></button>`;
+  return html`<div className="bell-wrap">
+    <button className=${'bell' + (count ? ' has' : '')} onClick=${() => setOpen(!open)} aria-label=${`Reminders: ${count}`} aria-expanded=${open}>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true"><path d="M6 8a6 6 0 1 1 12 0c0 7 3 8 3 8H3s3-1 3-8M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+      ${count > 0 && html`<span className="bell-n">${count > 99 ? '99+' : count}</span>`}</button>
+    ${open && html`<div className="bell-pop card" role="dialog" aria-label="Reminders">
+      <div className="item" style=${{ justifyContent: 'space-between' }}><b>Reminders</b><button className="btn sm" onClick=${() => setOpen(false)} aria-label="Close">✕</button></div>
+      ${perm === 'default' && html`<div className="item"><button className="btn sm primary" onClick=${askPerm}>Turn on desktop alerts</button></div>`}
+      <div style=${{ maxHeight: 420, overflowY: 'auto' }}>
+        ${d.acts.length > 0 && html`<div className="item small"><b>Programmes & visits today / tomorrow</b></div>
+          ${d.acts.sort((a, b) => (a.date + a.start_time).localeCompare(b.date + b.start_time)).slice(0, 8).map(p => rowBtn(p.id, `${p.date === today ? 'Today' : 'Tomorrow'} ${fTime(p.start_time)} · ${p.schools?.name || ''}`, `${p.kind || 'Young CEO Prelims'} · ${p.status}`, () => openProgramme(p.id)))}`}
+        ${d.esc && (d.esc.unmarked.length > 0 || d.esc.tentative.length > 0) && html`<div className="item small" style=${{ display: 'block' }}>
+          ${d.esc.unmarked.length > 0 && html`<div><b className="bad">${d.esc.unmarked.length} past activit${d.esc.unmarked.length === 1 ? 'y' : 'ies'} not marked done or cancelled</b></div>`}
+          ${d.esc.tentative.length > 0 && html`<div><b className="warn">${d.esc.tentative.length} in the next 3 days still Tentative</b></div>`}</div>
+          ${[...d.esc.unmarked, ...d.esc.tentative].slice(0, 6).map(p => rowBtn('e' + p.id, `${fShort(p.date)} · ${p.schools?.name || ''}`, `${p.kind || 'Young CEO Prelims'} · ${p.status}`, () => openProgramme(p.id)))}`}
+        ${d.esc && d.esc.unassigned > 0 && html`<div className="item small"><span>${d.esc.unassigned} schools unassigned</span><button className="btn sm" style=${{ marginLeft: 'auto' }} onClick=${() => { setOpen(false); go('schools', { officer: 'none' }); }}>Assign</button></div>`}
+        <div className="item small"><b>${dueNow.length ? `${dueNow.length} of your school follow-ups due` : 'No school follow-ups due ✓'}</b>
+          ${dueNow.length > 0 && html`<button className="btn sm primary" style=${{ marginLeft: 'auto' }} onClick=${() => { setOpen(false); openSchool(dueNow[0].id, dueNow.map(x => x.id)); }}>Start</button>`}</div>
+        ${dueNow.slice(0, 10).map(s => rowBtn(s.id, s.name, `${s.next_action || 'Follow-up'} · ${s.next_follow_up < today ? 'overdue since ' + fDate(s.next_follow_up) : s.next_action_time ? s.next_action_time.slice(0, 5) : 'today'}`, () => openSchool(s.id, dueNow.map(x => x.id))))}
+        ${later.length > 0 && html`<div className="item small muted">Later today: ${later.slice(0, 4).map(s => `${s.next_action_time.slice(0, 5)} ${s.name.split(' ')[0]}`).join(' · ')}</div>`}
+      </div>
+      <div className="item small"><button className="btn sm" style=${{ marginLeft: 'auto' }} onClick=${() => { setOpen(false); go('schools', { view: 'calendar' }); }}>Follow-up calendar</button></div>
+    </div>`}</div>`;
+}
+const addMin = (hm, n) => { const [h, m] = hm.split(':').map(Number); const t = h * 60 + m + n; return String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0'); };
+
+function SchoolCalendar({ me, team, openSchool, openProgramme, toast, refreshKey }) {
+  const isMgr = me.role !== 'officer', today = todayStr();
+  const [mode, setMode] = useState(() => { try { return localStorage.getItem('yceo-scalmode') || (window.innerWidth < 700 ? 'day' : 'week'); } catch { return 'week'; } });
+  const [anchor, setAnchor] = useState(today); const [who, setWho] = useState(isMgr ? '' : me.id);
+  const [rows, setRows] = useState(null); const [over, setOver] = useState(null); const [acts, setActs] = useState([]); const [drag, setDrag] = useState(null);
+  const start = mode === 'week' ? mondayOf(anchor) : anchor, end = mode === 'week' ? addDays(start, 6) : anchor;
+  const showOverdue = start <= today && today <= end;
+  const pickMode = v => { setMode(v); try { localStorage.setItem('yceo-scalmode', v); } catch {} };
+  useEffect(() => { let alive = true; setRows(null);
+    const q = () => { let x = db.from('schools').select('id,code,name,city,status,officer_id,next_follow_up,next_action,next_action_time').neq('status', 'Not interested');
+      if (who === 'none') x = x.is('officer_id', null); else if (who) x = x.eq('officer_id', who); return x; };
+    Promise.all([fetchAll(() => q().gte('next_follow_up', start).lte('next_follow_up', end)), showOverdue ? fetchAll(() => q().lt('next_follow_up', today)) : Promise.resolve([]),
+      db.from('programmes').select('id,code,date,start_time,kind,status,officer_id,schools(name)').gte('date', start).lte('date', end).neq('status', 'Cancelled').then(r => r.data || [])])
+      .then(([r, o, a]) => { if (alive) { setRows(r); setOver(o); setActs(a.filter(p => !who || who === 'none' || p.officer_id === who)); } }).catch(e => toast(nice(e)));
+    return () => { alive = false; }; }, [start, end, who, refreshKey]);
+  const move = async (id, day, time) => {
+    if (RO) return; const l = [...(rows || []), ...(over || [])].find(x => x.id === id); if (!l) return;
+    if (day < today) return toast('Pick today or a later day');
+    const patch = { next_follow_up: day }; if (time !== undefined) patch.next_action_time = time;
+    const pr = rows, po = over;
+    setRows(rs => [...rs.filter(x => x.id !== id), { ...l, ...patch }].filter(x => x.next_follow_up >= start && x.next_follow_up <= end)); setOver(os => os.filter(x => x.id !== id));
+    const { error } = await db.from('schools').update(patch).eq('id', id);
+    if (error) { setRows(pr); setOver(po); toast(nice(error)); } else toast(`${l.name}: moved to ${weekday(day)} ${fDate(day)}`);
+  };
+  const nameOf = id => team.find(t => t.id === id)?.name || 'Unassigned';
+  const card = l => html`<div key=${l.id} className="cal-card" draggable=${!RO} onDragStart=${e => { setDrag(l.id); e.dataTransfer.setData('text/plain', l.id); }} onDragEnd=${() => setDrag(null)}
+      onClick=${() => openSchool(l.id)} role="button" tabIndex="0" onKeyDown=${e => e.key === 'Enter' && openSchool(l.id)} title="Click to open · drag to another day to reschedule">
+    <div className="row" style=${{ gap: 4, justifyContent: 'space-between', flexWrap: 'nowrap' }}><b className="trunc">${l.name}</b>${l.next_action_time ? html`<span className="small muted" style=${{ flex: 'none' }}>${l.next_action_time.slice(0, 5)}</span>` : ''}</div>
+    <div className="small trunc soft">${l.next_action || 'Follow-up'}</div>
+    <div className="small muted trunc">${l.status}${isMgr && !who ? ' · ' + nameOf(l.officer_id).split(' ')[0] : ''}</div></div>`;
+  const actCard = p => html`<button key=${p.id} className=${'ev ' + (p.status === 'Completed' ? 'done' : p.kind === 'B2B school visit' ? 'school' : 'campus')} style=${{ whiteSpace: 'normal', textAlign: 'left' }} onClick=${() => openProgramme(p.id)}>${fTime(p.start_time)} ${KIND_SHORT[p.kind] || 'Prelims'}: ${p.schools?.name || ''}</button>`;
+  const dropProps = (day, time) => day < today || RO ? {} : { onDragOver: e => e.preventDefault(), onDrop: e => { e.preventDefault(); const id = e.dataTransfer.getData('text/plain') || drag; setDrag(null); if (id) move(id, day, time); } };
+  const days = Array.from({ length: mode === 'week' ? 7 : 1 }, (_, i) => addDays(start, i));
+  const byDay = d => d < today ? [] : (rows || []).filter(l => l.next_follow_up === d).sort(byWhen);
+  const actsOn = d => acts.filter(p => p.date === d).sort((a, b) => (a.start_time || '').localeCompare(b.start_time || ''));
+  const shift = n => setAnchor(addDays(anchor, n * (mode === 'week' ? 7 : 1)));
+  return html`
+    <div className="card pad row" style=${{ gap: 8, marginBottom: 14 }}>
+      <div className="seg" role="tablist" aria-label="Calendar view"><button className=${mode === 'week' ? 'on' : ''} onClick=${() => pickMode('week')}>Week</button><button className=${mode === 'day' ? 'on' : ''} onClick=${() => pickMode('day')}>Day</button></div>
+      <button className="btn sm" onClick=${() => shift(-1)} aria-label="Previous">‹</button>
+      <b className="small">${mode === 'week' ? `${fDate(start)} – ${fDate(end)}` : `${weekday(start)}, ${fDate(start)}`}</b>
+      <button className="btn sm" onClick=${() => shift(1)} aria-label="Next">›</button>
+      ${!(start <= today && today <= end) && html`<button className="btn sm" onClick=${() => setAnchor(today)}>Today</button>`}
+      <span className="grow"/>
+      <${Select} value=${who} onChange=${setWho} options=${[...(isMgr ? [] : [{ value: me.id, label: 'My schools' }]), { value: 'none', label: 'Unassigned' }, ...outreachTeam(team).filter(t => isMgr || t.id !== me.id).map(t => ({ value: t.id, label: t.name }))]} blank="Everyone" aria-label="Officer" style=${{ width: 'auto' }}/>
+    </div>
+    ${!rows ? html`<p className="muted">Loading…</p>` : mode === 'week' ? html`
+      <div className="cal-scroll"><div className="cal-grid" style=${{ gridTemplateColumns: `${showOverdue ? 'minmax(128px,1fr) ' : ''}repeat(7, minmax(128px,1fr))` }}>
+        ${showOverdue && html`<div className="cal-col overdue"><div className="cal-head"><b>Overdue</b><span className="bad">${over.length}</span></div>
+          <div className="cal-body">${over.sort((a, b) => b.next_follow_up.localeCompare(a.next_follow_up)).slice(0, 40).map(card)}${over.length > 40 ? html`<p className="small muted pad">+${over.length - 40} more — Schools → Overdue</p>` : ''}${!over.length ? html`<p className="small muted pad">None ✓</p>` : ''}</div></div>`}
+        ${days.map(d => html`<div key=${d} className=${'cal-col' + (d === today ? ' today' : '') + (d < today ? ' past' : '')} ...${dropProps(d)}>
+          <div className="cal-head"><b>${weekday(d)} ${+d.slice(8)}</b><span className="muted">${byDay(d).length || ''}</span></div>
+          <div className="cal-body">${actsOn(d).map(actCard)}${byDay(d).map(card)}${d < today && !actsOn(d).length ? html`<p className="small muted pad">Past — open items are under Overdue</p>` : !byDay(d).length && !actsOn(d).length ? html`<p className="small muted pad">${drag ? 'Drop here' : '—'}</p>` : ''}</div></div>`)}
+      </div></div>`
+    : html`<div className="card">
+        ${showOverdue && over.length > 0 && html`<div className="cal-hour overdue"><div className="cal-hl bad">Overdue<br/><span className="small">${over.length}</span></div><div className="cal-hb">${over.slice(0, 20).map(card)}</div></div>`}
+        ${actsOn(start).length > 0 && html`<div className="cal-hour"><div className="cal-hl">Activities</div><div className="cal-hb">${actsOn(start).map(actCard)}</div></div>`}
+        ${[['', 'Any time'], ...Array.from({ length: 12 }, (_, i) => [String(8 + i).padStart(2, '0'), hourLabel(8 + i)])].map(([h, lab]) => {
+          const items = byDay(start).filter(l => h === '' ? !l.next_action_time : (l.next_action_time || '').slice(0, 2) === h);
+          return html`<div key=${lab} className="cal-hour" ...${dropProps(start, h === '' ? null : h + ':00')}><div className="cal-hl">${lab}</div><div className="cal-hb">${items.map(card)}</div></div>`; })}
+      </div>`}`;
 }
 
 /* ====================================================================
@@ -962,9 +1216,9 @@ async function buildReport(key, team, me) {
     return { Outreach: A.map(a => ({ Date: a.done_on, 'School ID': a.schools?.code, School: a.schools?.name, District: a.schools?.district, Activity: a.type, Outcome: a.outcome, Officer: nameOf(a.officer_id), Remarks: a.remarks, 'Next action': a.next_action, 'Next action date': a.next_follow_up })) }; }
   const P = (await fetchAll(() => db.from('programmes').select('*, schools(code,name,district)').order('date'))).filter(p => !mineOnly || p.officer_id === me.id);
   if (key === 'inout') return { 'Inbound vs outbound': P_TYPES.map(t => { const l = P.filter(p => p.type === t), r = { Type: t === 'At AIMER Campus' ? 'Inbound — at AIMER Campus' : 'Outbound — at school', Total: l.length };
-    P_STATUSES.forEach(s => r[s] = l.filter(p => p.status === s).length); r['Expected students'] = l.reduce((a, p) => a + p.expected, 0); r['Students attended'] = l.reduce((a, p) => a + (p.actual || 0), 0); return r; }) };
-  const row = p => ({ 'Programme ID': p.code, 'School ID': p.schools?.code, School: p.schools?.name, District: p.schools?.district, Type: p.type, Date: p.date, Start: p.start_time?.slice(0, 5), End: p.end_time?.slice(0, 5),
-    Venue: p.venue, Address: p.address, Expected: p.expected, Attended: p.actual, Officer: nameOf(p.officer_id), Coordinator: p.coordinator, Status: p.status, Notes: p.notes, 'Completion remarks': p.completion_remarks, 'Files link': p.files_link });
+    P_STATUSES.forEach(s => r[s] = l.filter(p => p.status === s).length); r['Expected students'] = l.reduce((a, p) => a + (p.expected || 0), 0); r['Students attended'] = l.reduce((a, p) => a + (p.actual || 0), 0); return r; }) };
+  const row = p => ({ 'Programme ID': p.code, 'School ID': p.schools?.code, School: p.schools?.name, District: p.schools?.district, Activity: p.kind || 'Young CEO Prelims', 'GTM ID': p.gtm_id, Type: p.type, Date: p.date, Start: p.start_time?.slice(0, 5), End: p.end_time?.slice(0, 5),
+    Venue: p.venue, Address: p.address, Expected: p.expected, Attended: p.actual, Officer: nameOf(p.officer_id), Coordinator: p.coordinator, Status: p.status, 'Met with': p.met_with, 'Visit result': p.visit_outcome, Notes: p.notes, 'Completion remarks': p.completion_remarks, 'Files link': p.files_link });
   return { Upcoming: P.filter(p => p.date >= today && ['Tentative','Confirmed','Rescheduled'].includes(p.status)).map(row), Completed: P.filter(p => p.status === 'Completed').map(row) };
 }
 
@@ -2244,7 +2498,8 @@ function LeadCalendar({ me, team, openLead, toast, refreshKey }) {
 const WA = { templates: [], wati: false, loaded: false };
 async function loadWA() {
   const [t, e] = await Promise.all([db.from('wa_templates').select('*').eq('active', true).order('sort'), db.rpc('wa_enabled')]);
-  WA.templates = t.error ? [] : (t.data || []); WA.wati = !e.error && !!e.data; WA.loaded = !t.error; return WA;
+  const all = t.error ? [] : (t.data || []); WA.templates = all.filter(x => (x.audience || 'lead') === 'lead'); WA.school = all.filter(x => x.audience === 'school');
+  WA.wati = !e.error && !!e.data; WA.loaded = !t.error; return WA;
 }
 const WA_FIELDS = ['name', 'telecaller', 'pay_link', 'idea_link', 'deadline', 'reg_id'];
 const DEADLINE_TXT = '25 December 2026';
@@ -2336,35 +2591,40 @@ function CampaignExport({ onClose, toast, initialAud }) {
       <div className="row"><button className="btn primary" disabled=${!list?.out.length} onClick=${download}>Download CSV for WATI</button><button className="btn" onClick=${onClose}>Close</button></div>
     </div></${Modal}>`;
 }
-function TemplatesManager({ onClose, toast }) {
+function TemplatesManager({ onClose, toast, audience = 'lead' }) {
+  const sch = audience === 'school';
   const [rows, setRows] = useState(null); const [ed, setEd] = useState(null);
-  const load = () => db.from('wa_templates').select('*').order('sort').then(({ data, error }) => error ? toast(nice(error)) : setRows(data || []));
+  const load = () => db.from('wa_templates').select('*').order('sort').then(({ data, error }) => error ? toast(nice(error)) : setRows((data || []).filter(x => (x.audience || 'lead') === audience)));
   useEffect(() => { load(); }, []);
   const save = async () => {
     if (!ed.name.trim() || !ed.body.trim()) return toast('Add a name and the message');
     const v = { name: ed.name.trim(), body: ed.body, stages: ed.stages, wati_template: ed.wati_template?.trim() || null,
       wati_params: (ed.wati_params_txt || '').split(',').map(x => x.trim()).filter(Boolean), sort: +ed.sort || 100, active: ed.active !== false };
+    if (sch) Object.assign(v, { audience: 'school', wati_template: null, wati_params: [], email_subject: (ed.email_subject || '').trim() || null, follow_action: ed.follow_action || null, follow_days: ed.follow_action ? +ed.follow_days || 2 : null });
     const bad = v.wati_params.filter(p => !WA_FIELDS.includes(p)); if (bad.length) return toast('Unknown WATI field: ' + bad.join(', '));
     const { error } = ed.id ? await db.from('wa_templates').update(v).eq('id', ed.id) : await db.from('wa_templates').insert(v);
     if (error) return toast(nice(error)); setEd(null); load(); loadWA(); toast('Template saved');
   };
-  return html`<${Modal} title="WhatsApp templates" sub="Telecallers see these on every lead. Suggested first for the stages you tick." onClose=${onClose}>
-    ${!ed ? html`${!rows ? html`<p className="muted">Loading…</p>` : html`<div className="card list">${rows.map(t => html`<div key=${t.id} className="item click" onClick=${() => setEd({ ...t, wati_params_txt: t.wati_params.join(', ') })}>
+  return html`<${Modal} title=${sch ? 'School message templates' : 'WhatsApp templates'} sub=${sch ? 'Officers see these on every school, for WhatsApp or email to the principal / coordinator.' : 'Telecallers see these on every lead. Suggested first for the stages you tick.'} onClose=${onClose}>
+    ${!ed ? html`${!rows ? html`<p className="muted">Loading…</p>` : html`<div className="card list">${rows.map(t => html`<div key=${t.id} className="item click" onClick=${() => setEd({ ...t, wati_params_txt: (t.wati_params || []).join(', ') })}>
         <div className="grow"><b>${t.name}</b>${!t.active ? html` <span className="badge">Hidden</span>` : ''}<div className="small muted trunc">${t.stages.join(', ') || 'All stages'}${t.wati_template ? ' · WATI: ' + t.wati_template : ''}</div></div><span className="small muted">Edit ›</span></div>`)}</div>`}
-      <button className="btn primary" style=${{ marginTop: 12 }} onClick=${() => setEd({ name: '', body: '', stages: [], wati_template: '', wati_params_txt: 'name, pay_link', sort: 100, active: true })}>+ New template</button>`
+      <button className="btn primary" style=${{ marginTop: 12 }} onClick=${() => setEd({ name: '', body: '', stages: [], wati_template: '', wati_params_txt: sch ? '' : 'name, pay_link', sort: 100, active: true })}>+ New template</button>`
     : html`<div className="form">
       <${Field} label="Name *"><input className="input" value=${ed.name} onInput=${e => setEd({ ...ed, name: e.target.value })}/><//>
       <${Field} label="Message *"><textarea className="input" rows="7" value=${ed.body.replace(/\\n/g, '\n')} onInput=${e => setEd({ ...ed, body: e.target.value })}/>
-        <p className="small muted" style=${{ margin: '4px 0 0' }}>Fill-ins: {first_name} {me} {pay_link} {idea_link} {deadline} {reg_id}. *bold* works in WhatsApp.</p><//>
-      <${Field} label="Suggested for these stages"><div className="pills">${LEAD_STAGES.map(s => html`<button type="button" key=${s} className=${'pill' + (ed.stages.includes(s) ? ' on' : '')}
+        <p className="small muted" style=${{ margin: '4px 0 0' }}>Fill-ins: ${sch ? '{contact} {school} {me} {date} {time} {venue} {students} {programme}' : '{first_name} {me} {pay_link} {idea_link} {deadline} {reg_id}'}. *bold* works in WhatsApp.</p><//>
+      ${sch && html`<${Field} label="Email subject"><input className="input" value=${ed.email_subject || ''} onInput=${e => setEd({ ...ed, email_subject: e.target.value })}/><//>
+        <div className="form two"><${Field} label="Next step after sending (optional)"><${Select} value=${ed.follow_action || ''} onChange=${v => setEd({ ...ed, follow_action: v })} options=${SCHOOL_ACTIONS} blank="Keep the school's next step"/><//>
+          <${Field} label="…in how many days"><input className="input" type="number" min="0" value=${ed.follow_days ?? 2} onInput=${e => setEd({ ...ed, follow_days: e.target.value })}/><//></div>`}
+      <${Field} label="Suggested for these stages"><div className="pills">${(sch ? STATUSES : LEAD_STAGES).map(s => html`<button type="button" key=${s} className=${'pill' + (ed.stages.includes(s) ? ' on' : '')}
         onClick=${() => setEd({ ...ed, stages: ed.stages.includes(s) ? ed.stages.filter(x => x !== s) : [...ed.stages, s] })}>${s}</button>`)}</div><//>
-      <div className="form two">
+      ${!sch && html`<div className="form two">
         <${Field} label="WATI template name (optional)"><input className="input" value=${ed.wati_template || ''} placeholder="e.g. yc_payment_reminder" onInput=${e => setEd({ ...ed, wati_template: e.target.value })}/><//>
         <${Field} label="WATI fields, in order"><input className="input" value=${ed.wati_params_txt} placeholder="name, pay_link, deadline" onInput=${e => setEd({ ...ed, wati_params_txt: e.target.value })}/><//>
       </div>
-      <p className="small muted" style=${{ margin: 0 }}>With a WATI template name, telecallers also get “Send via WATI”. The fields must match the template's {{fields}} in WATI: ${WA_FIELDS.join(', ')}.</p>
+      <p className="small muted" style=${{ margin: 0 }}>With a WATI template name, telecallers also get “Send via WATI”. The fields must match the template's {{fields}} in WATI: ${WA_FIELDS.join(', ')}.</p>`}
       <div className="form two"><${Field} label="Order"><input className="input" type="number" value=${ed.sort} onInput=${e => setEd({ ...ed, sort: e.target.value })}/><//>
-        <${Field} label="Show to telecallers"><label className="row" style=${{ gap: 6 }}><input type="checkbox" checked=${ed.active !== false} onChange=${e => setEd({ ...ed, active: e.target.checked })}/> Visible</label><//></div>
+        <${Field} label=${sch ? 'Show to officers' : 'Show to telecallers'}><label className="row" style=${{ gap: 6 }}><input type="checkbox" checked=${ed.active !== false} onChange=${e => setEd({ ...ed, active: e.target.checked })}/> Visible</label><//></div>
       <div className="row"><button className="btn primary" onClick=${save}>Save template</button><button className="btn" onClick=${() => setEd(null)}>Back</button></div>
     </div>`}
   <//>`;
@@ -3339,7 +3599,7 @@ function App() {
   useEffect(() => { if (me?.role === 'ceo') setTab('insights'); }, [me?.role]);
   const open = m => { setStack(s => modal ? [...s, modal] : s); setModal(m); };
   const close = () => { setModal(stack.at(-1) || null); setStack(s => s.slice(0, -1)); };
-  const openSchool = id => open({ k: 'school', id });
+  const openSchool = (id, queue) => { if (modal?.k === 'school') setModal({ k: 'school', id, queue }); else open({ k: 'school', id, queue }); };
   const openProgramme = id => open({ k: 'prog', id });
   const editSchool = s => open({ k: 'schoolForm', s });
   const newProgramme = school => open({ k: 'progForm', school });
@@ -3370,7 +3630,7 @@ function App() {
     <header className="top"><div className="in"><${Logo}/>
       ${both && html`<div className="mode-desk"><${ModeSwitch}/></div>`}
       <nav className="tabs">${tabs.map(([k, l]) => html`<button key=${k} className=${'tab' + (cur === k ? ' on' : '')} onClick=${() => go(k)}>${l}</button>`)}</nav>
-      ${canLeads && !RO && html`<${Alerts} me=${me} team=${team} openLead=${openLead} go=${go} toast=${toast} refreshKey=${refreshKey}/>`}
+      ${!RO && (m === 'leads' ? canLeads && html`<${Alerts} me=${me} team=${team} openLead=${openLead} go=${go} toast=${toast} refreshKey=${refreshKey}/>` : canOutreach && html`<${OutreachAlerts} me=${me} team=${team} openSchool=${openSchool} openProgramme=${openProgramme} go=${go} refreshKey=${refreshKey}/>`)}
       <div className="who"><span className=${'live ' + live} title=${live === 'live' ? 'Live — changes by the team appear instantly' : live === 'off' ? 'Live updates off — refreshing every 30 seconds. Admin: run update-realtime.sql' : 'Connecting…'}><i/>${live === 'live' ? 'Live' : live === 'off' ? 'Auto' : '…'}</span><b>${me.name}</b>${RO ? html`<span className="small" style=${{ color: 'var(--brand)', fontWeight: 600, marginRight: 8 }}>View only ·</span>` : ''}<button className="small" style=${{ border: 0, background: 'none', color: 'var(--muted)', padding: 0, cursor: 'pointer' }} onClick=${() => db.auth.signOut()}>Sign out</button></div></div></header>
     ${both && html`<div className="mode-mob"><${ModeSwitch}/></div>`}
     <main className="wrap" key=${m + cur + JSON.stringify(params)}>
@@ -3389,10 +3649,10 @@ function App() {
       ${cur === 'team' && html`<${Team} me=${me} team=${team} reloadTeam=${reloadTeam} toast=${toast}/>`}
     </main>
     <nav className="bottom">${tabs.map(([k, l, ic]) => html`<button key=${k} className=${cur === k ? 'on' : ''} onClick=${() => go(k)}>${ic}${l}</button>`)}</nav>
-    ${modal?.k === 'school' && html`<${SchoolDetail} key=${modal.id} ...${P} id=${modal.id} onClose=${close} scheduleFor=${s => newProgramme(s)}/>`}
+    ${modal?.k === 'school' && html`<${SchoolDetail} key=${modal.id} ...${P} id=${modal.id} queue=${modal.queue} onClose=${close} scheduleFor=${s => newProgramme(s)}/>`}
     ${modal?.k === 'schoolForm' && html`<${SchoolForm} ...${P} school=${modal.s} onClose=${close} onSaved=${id => { toast('School saved'); bump(); setStack([]); setModal({ k: 'school', id }); }}/>`}
     ${modal?.k === 'prog' && html`<${ProgrammeDetail} key=${modal.id} ...${P} id=${modal.id} onClose=${close} editProgramme=${editProgramme}/>`}
-    ${modal?.k === 'progForm' && html`<${ProgrammeForm} ...${P} school=${modal.school} programme=${modal.p} onClose=${close} onSaved=${id => { toast('Programme saved'); bump(); setStack([]); setModal({ k: 'prog', id }); }}/>`}
+    ${modal?.k === 'progForm' && html`<${ProgrammeForm} ...${P} school=${modal.school} programme=${modal.p} onClose=${close} onSaved=${id => { toast('Saved'); bump(); setStack([]); setModal({ k: 'prog', id }); }}/>`}
     ${modal?.k === 'lead' && html`<${LeadDetail} ...${P} id=${modal.id} queue=${modal.queue} onClose=${close}/>`}
     ${modal?.k === 'leadForm' && html`<${LeadForm} ...${P} lead=${modal.l} onClose=${close} onSaved=${id => { toast('Lead saved'); bump(); setStack([]); setModal({ k: 'lead', id }); }}/>`}
     ${toastMsg && html`<div className="toast" role="status">${toastMsg}</div>`}`;
